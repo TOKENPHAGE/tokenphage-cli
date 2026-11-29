@@ -1,38 +1,32 @@
-import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
 import { readDatabase } from './agy/database.js';
 import { readTranscript } from './agy/transcript.js';
 
-async function children(dir, optional) {
-  try {
-    return await readdir(dir, { withFileTypes: true });
-  } catch (err) {
-    if (optional && err.code === 'ENOENT') return [];
-    throw err;
-  }
-}
-
-export async function parseAgy(home, explicit = false) {
-  const dirs = await children(home, !explicit);
-  const sessions = new Map();
-  if (dirs.some(d => d.name === 'brain')) {
-    for (const d of await children(join(home, 'brain'))) {
-      if (d.isDirectory()) sessions.set(d.name, { log: join(home, 'brain', d.name, '.system_generated', 'logs', 'transcript.jsonl') });
-    }
-  }
-  if (dirs.some(d => d.name === 'conversations')) {
-    for (const d of await children(join(home, 'conversations'))) {
-      if (!d.isFile() || !d.name.endsWith('.db')) continue;
-      const id = d.name.slice(0, -3);
-      sessions.set(id, { ...sessions.get(id), db: join(home, 'conversations', d.name) });
-    }
-  }
+/**
+ * AGY 대화 파일들을 step index로 중복 제거한 usage 목록으로 파싱한다.
+ * @param {Array<{ database?: string, transcript?: string }>} files 대화별 DB와 transcript 경로
+ * @param {((record: object, file: string) => void)|null} [onRecord] DB 단계를 받는 실행시간 수집기
+ * @param {((error: Error) => void)|null} [onReadError] 대화 파일 읽기 실패를 알리는 콜백
+ */
+export async function parseAgyFiles(files, onRecord = null, onReadError = null) {
   const entries = [];
-  for (const session of sessions.values()) {
-    const turns = new Map();
-    if (session.log) await readTranscript(session.log, turns);
-    if (session.db) await readDatabase(session.db, turns);
-    for (const row of turns.values()) entries.push(row);
+  for (const { transcript, database } of files) {
+    const steps = new Map();
+    try {
+      if (transcript) {
+        try {
+          await readTranscript(transcript, steps);
+        } catch (err) {
+          if (!database) throw err;
+          onReadError?.(err);
+          steps.clear();
+        }
+      }
+      if (database) await readDatabase(database, steps, onRecord);
+      for (const entry of steps.values()) entries.push(entry);
+    } catch (err) {
+      if (!onReadError) throw err;
+      onReadError(err);
+    }
   }
   return entries;
 }

@@ -1,6 +1,8 @@
 import { localDateOf } from '../../lib/dates.js';
 import { tokenRecord } from './record.js';
 
+const STEP_QUERY = 'SELECT idx, step_type, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx';
+
 // AGY stores protobuf messages in steps.metadata. Read individual fields without
 // decoding prompt text or tool payloads. Fixed-width fields can be skipped.
 function fields(bytes = []) {
@@ -35,32 +37,61 @@ function fields(bytes = []) {
   return result;
 }
 
-export async function readDatabase(file, turns) {
+function timestampMs(bytes) {
+  if (!Buffer.isBuffer(bytes)) return NaN;
+  const timestamp = fields(bytes);
+  return (timestamp.get(1) ?? 0) * 1000 + (timestamp.get(2) ?? 0) / 1e6;
+}
+
+export async function readDatabase(file, turns, onRecord) {
   const { default: Database } = await import('better-sqlite3');
   const db = new Database(file, { readonly: true, fileMustExist: true });
   try {
     const names = new Map();
-    const missing = [];
-    for (const { idx, metadata } of db.prepare('SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL').iterate()) {
+    const steps = [];
+    for (const { idx, step_type, metadata } of db.prepare(STEP_QUERY).iterate()) {
       const meta = fields(metadata);
       const usage = fields(meta.get(9));
-      if (!usage.size) continue;
-      const modelId = usage.get(1);
-      if (turns.has(idx)) names.set(modelId, turns.get(idx).model);
-      else if ([2, 3, 5].some(k => usage.get(k))) missing.push({ meta, usage, idx, modelId });
+      const modelId = usage.get(1) ?? meta.get(11);
+      const transcript = turns.get(idx);
+      if (transcript && modelId !== undefined) names.set(modelId, transcript.model);
+      steps.push({
+        idx,
+        modelId,
+        transcript,
+        input: usage.get(2),
+        output: usage.get(3),
+        cacheWrite: usage.get(4),
+        cacheRead: usage.get(5),
+        timing: {
+          type: step_type,
+          created: timestampMs(meta.get(1)),
+          completed: timestampMs(meta.get(8)),
+          executionId: meta.get(12)?.toString(),
+          tool: meta.has(4),
+        },
+      });
     }
-    if (missing.length) {
+    if (steps.some(({ modelId }) => modelId !== undefined && !names.has(modelId))) {
       for (const { data } of db.prepare('SELECT data FROM gen_metadata').iterate()) {
         const request = fields(fields(data).get(1));
+        const modelId = fields(request.get(4)).get(1);
         const name = request.get(19)?.toString();
-        if (name) names.set(fields(request.get(4)).get(1), name);
+        if (name && modelId !== undefined && !names.has(modelId)) names.set(modelId, name);
       }
     }
-    for (const { meta, usage, idx, modelId } of missing) {
-      const seconds = fields(meta.get(1)).get(1);
-      turns.set(idx, tokenRecord(localDateOf(new Date(seconds * 1000)), names.get(modelId) ?? `agy-model-${modelId}`,
-        usage.get(2), usage.get(3), usage.get(5)));
+    const runtimeSteps = [];
+    for (const { idx, modelId, transcript, timing, input, output, cacheRead, cacheWrite } of steps) {
+      const model = transcript?.model ?? names.get(modelId) ?? (modelId === undefined ? null : `agy-model-${modelId}`);
+      if (model && [input, output, cacheRead, cacheWrite].some(count => count !== undefined)) {
+        const date = localDateOf(new Date(timing.created)) ?? transcript?.date;
+        turns.set(idx, tokenRecord(date, model, input ?? transcript?.inputTok, output ?? transcript?.outputTok,
+          cacheRead ?? transcript?.cacheReadTok, cacheWrite ?? transcript?.cacheCreateTok));
+      }
+      if (onRecord) runtimeSteps.push({ ...timing, model });
     }
+    // 토큰 파싱이 끝난 대화의 단계만 수집기에 넘긴다.
+    for (const record of runtimeSteps) onRecord(record, file);
   } finally {
     db.close();
   }
