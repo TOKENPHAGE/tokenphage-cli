@@ -1,5 +1,6 @@
 import { glob } from 'glob';
 import { homedir } from 'os';
+import { basename, join } from 'node:path';
 import { resolveClaudeDirs, resolveOpencodeDirs } from './lib/paths.js';
 import { getCustomClaudePaths } from './auth.js';
 import { readLogs } from './runtime/read-logs.js';
@@ -48,7 +49,7 @@ export function opencodeDirCandidates() {
   });
 }
 
-/** 세 도구의 로그 경로를 기존 탐색 순서대로 찾는다. */
+/** 도구별 로그 경로를 찾는다. */
 async function discoverLogPaths() {
   // 경로가 겹쳐도 파일 간 first-wins dedup이 흡수하므로 순서만 보장하면 된다.
   const claudeFiles = [];
@@ -79,14 +80,30 @@ async function discoverLogPaths() {
     }
   }
 
-  return { claudeFiles, codexFiles, opencodeDatabase, opencodeFiles };
+  const agyHome = (process.env.TOKENPHAGE_AGY_HOME || join(homedir(), '.gemini', 'antigravity-cli')).replaceAll('\\', '/');
+  const [agyDatabases, agyTranscripts] = await Promise.all([
+    globSorted(`${agyHome}/conversations/*.db`),
+    globSorted(`${agyHome}/brain/*/.system_generated/logs/transcript.jsonl`),
+  ]);
+  // 같은 대화의 DB와 transcript를 묶어 step index가 겹치는 사용량을 한 번만 센다.
+  const agyFiles = new Map();
+  for (const transcript of agyTranscripts) {
+    const id = transcript.split(/[\\/]/).at(-4);
+    agyFiles.set(id, { transcript });
+  }
+  for (const database of agyDatabases) {
+    const id = basename(database, '.db');
+    agyFiles.set(id, { ...agyFiles.get(id), database });
+  }
+
+  return { claudeFiles, codexFiles, opencodeDatabase, opencodeFiles, agyFiles: [...agyFiles.values()] };
 }
 
 /**
  * 로그를 한 번 읽어 토큰 레코드와 실행시간을 함께 계산한다.
  * @param {{ tokenFrom: string|null, runtimeFrom: string|null }} range YYYY-MM-DD(포함) 또는 null(전체 기간)
  * @returns {Promise<{ records: Array<{date: string, model: string, inputTok: number, outputTok: number, cacheReadTok: number, cacheCreateTok: number}>,
- *   runtimes: Array<{ date: string, source: 'claude'|'codex'|'opencode', model: string, runtimeMs: number }>,
+ *   runtimes: Array<{ date: string, source: 'claude'|'codex'|'opencode'|'agy', model: string, runtimeMs: number }>,
  *   allSourcesRead: boolean, failedSources: string[] }>}
  */
 export async function parseLogs({ tokenFrom = null, runtimeFrom = null } = {}) {
