@@ -1,4 +1,5 @@
 import { localDateOf } from '../../lib/dates.js';
+import { normalizeAgyModel } from './model.js';
 import { tokenRecord } from './record.js';
 
 const STEP_QUERY = 'SELECT idx, step_type, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx';
@@ -82,7 +83,8 @@ export async function readDatabase(file, turns, onRecord) {
     }
     const runtimeSteps = [];
     for (const { idx, modelId, transcript, timing, input, output, cacheRead, cacheWrite } of steps) {
-      const model = transcript?.model ?? names.get(modelId) ?? (modelId === undefined ? null : `agy-model-${modelId}`);
+      // 토큰과 실행시간 모두 추론 강도를 뗀 기본 모델 이름으로 모은다.
+      const model = normalizeAgyModel(transcript?.model ?? names.get(modelId) ?? (modelId === undefined ? null : `agy-model-${modelId}`));
       if (model && [input, output, cacheRead, cacheWrite].some(count => count !== undefined)) {
         const date = localDateOf(new Date(timing.created)) ?? transcript?.date;
         turns.set(idx, tokenRecord(date, model, input ?? transcript?.inputTok, output ?? transcript?.outputTok,
