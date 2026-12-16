@@ -57,7 +57,7 @@ async function discoverLogPaths() {
   }
 
   // sessions를 archived_sessions보다 먼저 — 같은 세션의 사본은 원본이 이긴다.
-  const codexHome = process.env.CODEX_HOME || `${homedir()}/.codex`;
+  const codexHome = (process.env.CODEX_HOME || join(homedir(), '.codex')).replaceAll('\', '/'); // glob은 를 이스케이프로 읽는다
   const codexFiles = [
     ...(await globSorted(`${codexHome}/sessions/**/*.jsonl`)),
     ...(await globSorted(`${codexHome}/archived_sessions/**/*.jsonl`)),
