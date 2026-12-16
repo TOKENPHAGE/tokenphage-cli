@@ -4,17 +4,16 @@ import { basename, join } from 'node:path';
 import { resolveClaudeDirs, resolveOpencodeDirs } from './lib/paths.js';
 import { getCustomClaudePaths } from './auth.js';
 import { readLogs } from './runtime/read-logs.js';
+import { entriesInRange, tokenKeyOf } from './lib/token-range.js';
 
 /**
- * 소스별 파서가 돌려준 항목들을 "날짜|모델" 단위 레코드로 합산한다.
+ * 소스별 파서가 돌려준 항목들을 "날짜|모델" 단위 레코드로 합산한다. 구간 거르기는 entriesInRange 몫이다.
  * @param {Array<{date: string, model: string, inputTok: number, outputTok: number, cacheReadTok: number, cacheCreateTok: number}>} entries
- * @param {string|null} fromDate YYYY-MM-DD — 이 날짜(포함) 이후만 집계
  */
-export function aggregateRecords(entries, fromDate = null) {
+export function aggregateRecords(entries) {
   const agg = new Map();
   for (const entry of entries) {
-    if (fromDate && entry.date < fromDate) continue;
-    const key = `${entry.date}|${entry.model}`;
+    const key = tokenKeyOf(entry);
     const cur = agg.get(key) ?? { date: entry.date, model: entry.model, inputTok: 0, outputTok: 0, cacheReadTok: 0, cacheCreateTok: 0 };
     agg.set(key, {
       ...cur,
@@ -101,12 +100,14 @@ async function discoverLogPaths() {
 
 /**
  * 로그를 한 번 읽어 토큰 레코드와 실행시간을 함께 계산한다.
- * @param {{ tokenFrom: string|null, runtimeFrom: string|null }} range YYYY-MM-DD(포함) 또는 null(전체 기간)
+ * 토큰은 키 합집합 규칙(entriesInRange)으로, 실행시간은 도구별 시작 날짜로 거른다.
+ * @param {{ fromOf?: (source: string) => string|null, runtimeFull?: boolean }} range
+ *   fromOf는 도구별 시작 날짜 YYYY-MM-DD(포함) 또는 null(전체 기간). runtimeFull이면 실행시간은 모든 도구 전체 기간
  * @returns {Promise<{ records: Array<{date: string, model: string, inputTok: number, outputTok: number, cacheReadTok: number, cacheCreateTok: number}>,
  *   runtimes: Array<{ date: string, source: 'claude'|'codex'|'opencode'|'agy', model: string, runtimeMs: number }>,
- *   allSourcesRead: boolean, failedSources: string[] }>}
+ *   allSourcesRead: boolean, failedSources: string[], readSources: string[] }>}
  */
-export async function parseLogs({ tokenFrom = null, runtimeFrom = null } = {}) {
-  const { entries, runtimes, allSourcesRead, failedSources } = await readLogs(await discoverLogPaths(), runtimeFrom);
-  return { records: aggregateRecords(entries, tokenFrom), runtimes, allSourcesRead, failedSources };
+export async function parseLogs({ fromOf = () => null, runtimeFull = false } = {}) {
+  const { entries, ...rest } = await readLogs(await discoverLogPaths(), { fromOf, runtimeFull });
+  return { records: aggregateRecords(entriesInRange(entries, fromOf)), ...rest };
 }

@@ -6,50 +6,64 @@ import { join } from 'node:path';
 import chalk from 'chalk';
 import { runSyncFlow } from '../src/sync-flow.js';
 import { normalizeConfig } from '../src/lib/config-schema.js';
+import { entriesInRange } from '../src/lib/token-range.js';
+import { aggregateRecords } from '../src/parser.js';
 
-// sync 흐름(기준 날짜·버전 판단 → 파싱 → 전송 → 설정 저장) 테스트.
+// sync 흐름(원장 조회 → 도구별 시작 날짜 → 파싱 → 전송 → 설정 저장) 테스트.
 // 설정 저장소·파서·fetch·출력을 대역으로 넣어 실제 ~/.tokenphage/config.json, 로그, 서버를 건드리지 않는다.
-// 요청 본문 모양·나눠 보내기·이름표·헤더 해석은 sync.test.js, lastSyncVersion 형식은 config-schema.test.js,
+// 요청 본문 모양·나눠 보내기·이름표·헤더 해석·원장 응답 해석은 sync.test.js, 키 합집합은 token-range.test.js,
+// 도구별 실행시간 필터와 readSources는 runtime-logs.test.js, lastSyncVersion 형식은 config-schema.test.js,
 // reset의 두 값 삭제는 auth.test.js에서 본다.
 //
 // 테스트 목록:
-//  [5. 기준 날짜·버전 판단과 저장]
-//   1. 범위_버전같음_실행시간도lastSyncDate부터                          (성공)
-//   2. 저장_실행시간완전성공_오늘날짜와지금버전기록_다른칸보존             (성공)
-//   3. 저장_도구읽기실패_날짜와버전기록_경고1줄                          (실패)
-//   4. 저장_첫요청실패_설정그대로                                        (실패)
-//   5. 저장_파싱실패_요청없이설정그대로                                   (실패, 기준선: parseLogs 예외)
-//   6. 범위_lastSyncDate당일포함_전날제외                                (경계)
-//   7. 범위_버전없음더높음더낮음_실행시간전체_토큰은lastSyncDate부터       (엣지)
-//   8. 범위_lastSyncDate없음_토큰실행시간모두전체                         (엣지)
-//   9. 저장_보낼것없고모두읽음_요청없이날짜와버전기록                     (엣지)
-//  10. 저장_rejected있어도_버전기록                                      (엣지)
-//  11. 오늘_시작시한번계산_자정을넘겨도시작일로저장                       (엣지)
-//  [6. 전송]
-//  12. 후속묶음실패_경고1줄_종료코드0_실행시간미완료                       (실패: 500·네트워크 오류)
-//  13. 결과본문없는2xx_경고1줄_실행시간미완료                             (엣지)
-//  14. rejected있음_경고1줄                                             (엣지)
-//  15. 설정저장_모든묶음뒤1회                                            (엣지)
-//  [7. 사용자 유형 흐름: 같은 임시 설정 파일로 sync 2회, 저장한 설정이 다음 실행에 쓰이는지만 본다]
-//  16. 새사용자_1회차둘다전체_2회차둘다lastSyncDate부터                   (성공)
-//  17. 1회차실행시간미완료_2회차실행시간전체                              (실패)
-//  18. 기존사용자업데이트_1회차실행시간만전체_2회차둘다lastSyncDate부터    (엣지)
+//  [5. 원장 조회와 도구별 시작 날짜]
+//   1. 조회_전송보다먼저1번                                              (성공)
+//   2. 조회실패_전송0번_설정그대로_throw                                  (실패)
+//   3. 범위_원장claude만있음_claude는그날부터_나머지전체                   (성공)
+//   4. 범위_원장비었고설정에lastSyncDate있음_모든도구전체                  (엣지)
+//   5. 범위_버전같으면실행시간도원장날짜부터_다르면실행시간전체            (엣지)
+//   6. 범위_원장미래날짜_2일이내는2일앞당김_3일이상과형식위반은전체         (경계)
+//   7. 범위_원장에모르는도구_오류없이무시                                 (엣지)
+//   8. 범위_원장날짜당일포함_전날제외                                     (경계)
+//  [6. 전송과 설정 저장]
+//   9. 전송_sources는읽기성공도구와오늘날짜_없으면칸생략                    (성공)
+//  10. 저장_실행시간완전성공_오늘날짜와지금버전기록_다른칸보존              (성공)
+//  11. 저장_도구읽기실패_날짜와버전기록_경고1줄                           (실패)
+//  12. 저장_첫요청실패_설정그대로                                         (실패)
+//  13. 저장_파싱실패_전송없이설정그대로                                    (실패, 기준선: parseLogs 예외)
+//  14. 저장_보낼것없음_조회1번전송0번_날짜와버전기록                       (엣지)
+//  15. 저장_rejected있어도_버전기록                                       (엣지)
+//  16. 오늘_시작시한번계산_자정을넘겨도설정과sources에시작일                (엣지)
+//  17. 후속묶음실패_경고1줄_종료코드0_실행시간미완료                        (실패: 500·네트워크 오류)
+//  18. 결과본문없는2xx_경고1줄_실행시간미완료                              (엣지)
+//  19. rejected있음_경고1줄                                              (엣지)
+//  20. 설정저장_모든묶음뒤1회                                             (엣지)
+//  [7. 사용자 유형 흐름: 같은 임시 설정 파일과 원장을 가진 서버 대역으로 sync 2회]
+//  21. 새사용자_1회차모든도구전체_2회차읽은도구는오늘부터                   (성공)
+//  22. 기존사용자첫sync_1회차모든도구전체_2회차읽은도구는오늘부터           (엣지)
+//  23. 1회차실행시간미완료_2회차원장날짜그대로_실행시간전체                 (실패)
 //  [8. 지원 종료 안내]
-//  19. Deprecation헤더_대화형_노란안내1줄                                 (성공)
-//  20. Deprecation헤더_헤드리스_sync.log용평문1줄                         (엣지)
+//  24. Deprecation헤더_대화형_조회와전송을합쳐노란안내1줄                  (성공)
+//  25. Deprecation헤더_헤드리스_sync.log용평문1줄                          (엣지)
+//  26. Deprecation헤더_조회응답에만_전송유무와상관없이안내1줄               (엣지)
+//  [9. 읽기 실패 도구가 있을 때 원장 보류]
+//  27. 읽기실패도구있음_그시작날짜보다이른구간을보낸도구는원장보류           (경계: 실패 도구 원장 없음·같은 날짜·이른 날짜·전체 기간)
+//  28. 새도구첫sync에같은모델쓰는도구읽기실패_다음sync에서그날짜합이복구됨   (실패)
 
 const API_BASE = 'https://api.example.test';
 const TOKEN = 'jwt-abc';
 const DEVICE_ID = '23189c5d-47db-4de3-b40b-1732c9af99a3';
 const VERSION = '2026.10.0';
-const LAST = '2026-10-08';    // 저장돼 있던 lastSyncDate
+const LAST = '2026-10-08';    // 원장·설정에 있던 날짜
 const TODAY = '2026-10-11';
 const NEXT_DAY = '2026-10-12';
+const TOOLS = ['claude', 'codex', 'opencode', 'agy'];
+const ALL_FULL = { claude: null, codex: null, opencode: null, agy: null };
 const RECORD = { date: TODAY, model: 'claude-opus-4-1', inputTok: 1, outputTok: 2, cacheReadTok: 3, cacheCreateTok: 4 };
 const RUNTIME = { date: TODAY, source: 'claude', model: 'claude-opus-4-1', runtimeMs: 60_000 };
 const RESULT_OK = { status: 200, body: JSON.stringify({ runtimes: { accepted: 1, rejected: 0 } }) };
 const RESULT_REJECTED = { status: 200, body: JSON.stringify({ runtimes: { accepted: 0, rejected: 1 } }) };
-const DEPRECATED = { ...RESULT_OK, headers: { Deprecation: '@1798761599' } };
+const DEPRECATION = { Deprecation: '@1798761599' };
 
 /** 실행시간 n개를 만든다(모델 이름으로 서로 구분). */
 const runtimesOf = (n) => Array.from({ length: n }, (_, i) => ({ ...RUNTIME, model: `m-${i}` }));
@@ -80,26 +94,50 @@ function fileConfig(initial) {
   };
 }
 
+/** 파서가 받은 범위를 { 도구: 시작 날짜, runtimeFull }로 펼친다. */
+const rangeOf = ({ fromOf, runtimeFull }) => ({ ...Object.fromEntries(TOOLS.map((tool) => [tool, fromOf(tool)])), runtimeFull });
+
 /** 파서 대역: 받은 범위를 기록하고 정한 결과를 돌려준다. */
-function fakeParser({ records = [RECORD], runtimes = [RUNTIME], allSourcesRead = true, failedSources = [] } = {}) {
+function fakeParser({ records = [RECORD], runtimes = [RUNTIME], allSourcesRead = true, failedSources = [], readSources = ['claude'] } = {}) {
   const parseLogs = async (range) => {
-    parseLogs.ranges.push(range);
-    return { records, runtimes, allSourcesRead, failedSources };
+    parseLogs.ranges.push(rangeOf(range));
+    return { records, runtimes, allSourcesRead, failedSources, readSources };
   };
   parseLogs.ranges = [];
   return parseLogs;
 }
 
-/** fetch 대역: 응답을 차례로 돌려주고(마지막 응답은 반복, Error면 throw) 요청 본문을 기록한다. */
-function fakeFetch(...responses) {
-  const fetchImpl = async (_url, init) => {
-    fetchImpl.bodies.push(JSON.parse(init.body));
-    const response = responses[Math.min(fetchImpl.bodies.length, responses.length) - 1];
+/** 원장 조회 200 응답. */
+const ledgerResponse = (ledger, headers = {}) => ({
+  status: 200,
+  headers,
+  body: JSON.stringify({ sources: Object.entries(ledger).map(([source, lastSyncDate]) => ({ source, lastSyncDate })) }),
+});
+
+/**
+ * 서버 대역: 원장을 들고 조회(GET)에 답하고, 2xx로 끝난 전송(POST)의 sources로 원장을 덮어쓴다.
+ * lookup을 주면 조회에 그 응답을 돌려준다. posts는 전송 응답을 차례로 쓰고 마지막 응답은 반복한다(Error면 throw).
+ */
+function fakeServer({ ledger = {}, lookup = null, posts = [RESULT_OK] } = {}) {
+  const fetchImpl = async (url, init) => {
+    fetchImpl.requests.push(`${init.method} ${url}`);
+    let response;
+    if (init.method === 'GET') {
+      response = lookup ?? ledgerResponse(fetchImpl.ledger);
+    } else {
+      const body = JSON.parse(init.body);
+      fetchImpl.bodies.push(body);
+      response = fetchImpl.posts.length > 1 ? fetchImpl.posts.shift() : fetchImpl.posts[0];
+      if (!(response instanceof Error) && response.status < 300) {
+        for (const { source, lastSyncDate } of body.sources ?? []) fetchImpl.ledger[source] = lastSyncDate;
+        for (const record of body.records) fetchImpl.rows[`${record.date}|${record.model}`] = record.inputTok; // 토큰 줄은 통째로 덮어쓴다
+      }
+    }
     if (response instanceof Error) throw response;
     const { status, body = '', headers = {} } = response;
     return { ok: status >= 200 && status < 300, status, headers: new Headers(headers), text: async () => body };
   };
-  fetchImpl.bodies = [];
+  Object.assign(fetchImpl, { ledger: { ...ledger }, rows: {}, posts: [...posts], requests: [], bodies: [] });
   return fetchImpl;
 }
 
@@ -113,7 +151,7 @@ async function sync(store, deps = {}) {
     parseLogs: fakeParser(),
     readConfig: store.readConfig,
     writeConfig: store.writeConfig,
-    fetchImpl: fakeFetch(RESULT_OK),
+    fetchImpl: fakeServer(),
     version: VERSION,
     today: TODAY,
     log: (line) => lines.push(line),
@@ -130,17 +168,163 @@ function forceColor(t) {
   t.after(() => { chalk.level = level; });
 }
 
-// ─── 5. 기준 날짜·버전 판단과 저장 ───────────────────────────────────────────
+// ─── 5. 원장 조회와 도구별 시작 날짜 ─────────────────────────────────────────
 
-test('범위_버전같음_실행시간도lastSyncDate부터', async () => {
-  // Given: 지난 sync에서 지금 버전으로 실행시간까지 보냄
+test('조회_전송보다먼저1번', async () => {
+  // Given
+  const server = fakeServer();
+
+  // When
+  await sync(memoryConfig({}), { fetchImpl: server });
+
+  // Then: 이 기기의 원장을 한 번 조회한 뒤 전송한다
+  assert.deepEqual(server.requests, [
+    `GET ${API_BASE}/api/sync/sources?deviceId=${DEVICE_ID}`,
+    `POST ${API_BASE}/api/sync`,
+  ]);
+});
+
+test('조회실패_전송0번_설정그대로_throw', async () => {
+  const failures = [
+    { status: 401 },
+    { status: 404 }, // 옛 서버. 서버가 먼저 배포되므로 대비 경로 없이 중단
+    { status: 500 },
+    new TypeError('fetch failed'),
+    { status: 200, body: '<html>proxy</html>' },
+    { status: 200, body: '{"sources":{}}' },
+  ];
+  for (const failure of failures) {
+    // Given: 조회가 실패하거나 본문이 기대 모양이 아님
+    const store = memoryConfig({ lastSyncDate: LAST, lastSyncVersion: VERSION });
+    const server = fakeServer({ lookup: failure });
+    const parseLogs = fakeParser();
+    const label = failure instanceof Error ? failure.message : `${failure.status} ${failure.body ?? ''}`;
+
+    // When / Then: 빈 원장으로 읽으면 모든 도구가 전체 기간을 보내게 되므로 중단한다
+    await assert.rejects(() => sync(store, { fetchImpl: server, parseLogs }), Error, label);
+    assert.deepEqual(server.requests, [`GET ${API_BASE}/api/sync/sources?deviceId=${DEVICE_ID}`], label);
+    assert.equal(parseLogs.ranges.length, 0, label);
+    assert.equal(store.writes.length, 0, label);
+  }
+});
+
+test('범위_원장claude만있음_claude는그날부터_나머지전체', async () => {
+  // Given: 원장에 claude 행만 있고 codex 등은 행 없음(새 도구)
   const parseLogs = fakeParser();
 
   // When
-  await sync(memoryConfig({ lastSyncDate: LAST, lastSyncVersion: VERSION }), { parseLogs });
+  await sync(memoryConfig({ lastSyncDate: TODAY, lastSyncVersion: VERSION }), { parseLogs, fetchImpl: fakeServer({ ledger: { claude: LAST } }) });
 
-  // Then: 토큰과 실행시간 모두 lastSyncDate부터
-  assert.deepEqual(parseLogs.ranges, [{ tokenFrom: LAST, runtimeFrom: LAST }]);
+  // Then: 설정의 lastSyncDate가 아니라 원장으로 정한다
+  assert.deepEqual(parseLogs.ranges, [{ ...ALL_FULL, claude: LAST, runtimeFull: false }]);
+});
+
+test('범위_원장비었고설정에lastSyncDate있음_모든도구전체', async () => {
+  // Given: 옛 CLI로 sync하던 기존 사용자의 새 CLI 첫 sync(원장 빈 상태)
+  const parseLogs = fakeParser();
+
+  // When
+  await sync(memoryConfig({ lastSyncDate: LAST, lastSyncVersion: VERSION }), { parseLogs, fetchImpl: fakeServer({ ledger: {} }) });
+
+  // Then: 옛 lastSyncDate를 시작 날짜로 쓰지 않는다
+  assert.deepEqual(parseLogs.ranges, [{ ...ALL_FULL, runtimeFull: false }]);
+});
+
+test('범위_버전같으면실행시간도원장날짜부터_다르면실행시간전체', async () => {
+  for (const lastSyncVersion of [VERSION, undefined, '2026.11.0', '2026.9.1']) {
+    // Given: 버전 기록이 같거나, 없거나(지난 실행 미완료), 지금 버전과 다름(올림·내림)
+    const config = lastSyncVersion ? { lastSyncDate: LAST, lastSyncVersion } : { lastSyncDate: LAST };
+    const parseLogs = fakeParser();
+
+    // When
+    await sync(memoryConfig(config), { parseLogs, fetchImpl: fakeServer({ ledger: { claude: LAST } }) });
+
+    // Then: 토큰 시작 날짜는 그대로, 실행시간만 버전에 따라 전체 기간
+    assert.deepEqual(parseLogs.ranges, [{ ...ALL_FULL, claude: LAST, runtimeFull: lastSyncVersion !== VERSION }], `lastSyncVersion=${lastSyncVersion}`);
+  }
+});
+
+test('범위_원장미래날짜_2일이내는2일앞당김_3일이상과형식위반은전체', async () => {
+  // Given: 오늘(10-11)과 같은 날짜, 1일·2일·3일 뒤인 날짜, 형식 위반·없는 날짜
+  const cases = [
+    { ledger: { claude: TODAY }, today: TODAY, expected: { ...ALL_FULL, claude: TODAY } }, // 같은 날 다시 sync
+    { ledger: { claude: '2026-10-12', codex: '2026-10-13', opencode: '2026-10-14', agy: '2026-02-30' }, today: TODAY,
+      expected: { claude: '2026-10-10', codex: TODAY, opencode: null, agy: null } },
+    { ledger: { claude: '2026/10/08', codex: '20261008', opencode: '2026-10-8', agy: '' }, today: TODAY, expected: ALL_FULL },
+    // 달·해가 바뀌는 계산
+    { ledger: { claude: '2027-01-01', codex: '2027-01-02', opencode: '2027-01-03' }, today: '2026-12-31',
+      expected: { claude: '2026-12-30', codex: '2026-12-31', opencode: null, agy: null } },
+  ];
+  for (const { ledger, today, expected } of cases) {
+    const parseLogs = fakeParser();
+
+    // When
+    await sync(memoryConfig({ lastSyncVersion: VERSION }), { parseLogs, today, fetchImpl: fakeServer({ ledger }) });
+
+    // Then
+    assert.deepEqual(parseLogs.ranges, [{ ...expected, runtimeFull: false }], JSON.stringify(ledger));
+  }
+});
+
+test('범위_원장에모르는도구_오류없이무시', async () => {
+  // Given: 서버 enum에만 있는 도구(cursor)가 원장에 있음
+  const parseLogs = fakeParser({ readSources: ['claude'] });
+  const server = fakeServer({ ledger: { cursor: LAST, claude: LAST } });
+
+  // When
+  await sync(memoryConfig({ lastSyncVersion: VERSION }), { parseLogs, fetchImpl: server });
+
+  // Then: 아는 도구만 쓰고, 모르는 도구는 전송하지 않는다
+  assert.deepEqual(parseLogs.ranges, [{ ...ALL_FULL, claude: LAST, runtimeFull: false }]);
+  assert.deepEqual(server.bodies[0].sources, [{ source: 'claude', lastSyncDate: TODAY }]);
+});
+
+test('범위_원장날짜당일포함_전날제외', async () => {
+  // Given: 원장 날짜 전날과 당일 기록. 파서 대역은 parseLogs 계약(시작 날짜 포함)대로 거른다
+  const dayBefore = { record: { ...RECORD, date: '2026-10-07' }, runtime: { ...RUNTIME, date: '2026-10-07' } };
+  const onDay = { record: { ...RECORD, date: LAST }, runtime: { ...RUNTIME, date: LAST } };
+  const parseLogs = async ({ fromOf }) => ({
+    records: [dayBefore.record, onDay.record].filter((r) => r.date >= fromOf('claude')),
+    runtimes: [dayBefore.runtime, onDay.runtime].filter((r) => r.date >= fromOf(r.source)),
+    allSourcesRead: true,
+    readSources: ['claude'],
+  });
+  const server = fakeServer({ ledger: { claude: LAST } });
+
+  // When
+  await sync(memoryConfig({ lastSyncVersion: VERSION }), { parseLogs, fetchImpl: server });
+
+  // Then: 당일은 다시 보내고 전날은 보내지 않는다
+  assert.deepEqual(server.bodies[0].records, [onDay.record]);
+  assert.deepEqual(server.bodies[0].runtimes, [onDay.runtime]);
+});
+
+// ─── 6. 전송과 설정 저장 ─────────────────────────────────────────────────────
+
+test('전송_sources는읽기성공도구와오늘날짜_없으면칸생략', async () => {
+  // Given: claude·agy는 읽었고 opencode는 읽기 실패, codex는 로그 없음
+  const server = fakeServer();
+
+  // When
+  await sync(memoryConfig({}), {
+    parseLogs: fakeParser({ readSources: ['claude', 'agy'], allSourcesRead: false, failedSources: ['opencode'] }),
+    fetchImpl: server,
+  });
+
+  // Then
+  assert.deepEqual(server.bodies[0].sources, [
+    { source: 'claude', lastSyncDate: TODAY },
+    { source: 'agy', lastSyncDate: TODAY },
+  ]);
+
+  // Given: 읽은 도구가 없음(모든 도구 읽기 실패)
+  const none = fakeServer();
+
+  // When
+  await sync(memoryConfig({}), { parseLogs: fakeParser({ readSources: [] }), fetchImpl: none });
+
+  // Then: sources 칸 자체가 없다
+  assert.equal('sources' in none.bodies[0], false);
 });
 
 test('저장_실행시간완전성공_오늘날짜와지금버전기록_다른칸보존', async () => {
@@ -150,7 +334,7 @@ test('저장_실행시간완전성공_오늘날짜와지금버전기록_다른�
   // When
   await sync(store);
 
-  // Then: 날짜는 오늘, 버전은 지금 버전으로 바꾸고 나머지 칸은 그대로 둔다
+  // Then: 날짜는 오늘(표시용), 버전은 지금 버전으로 바꾸고 나머지 칸은 그대로 둔다
   assert.deepEqual(store.current, {
     token: TOKEN, deviceId: DEVICE_ID, hookInstalled: true, lastSyncDate: TODAY, lastSyncVersion: VERSION,
   });
@@ -170,80 +354,37 @@ test('저장_도구읽기실패_날짜와버전기록_경고1줄', async () => {
 });
 
 test('저장_첫요청실패_설정그대로', async () => {
-  // Given: 토큰을 담은 첫 요청이 500
+  // Given: 토큰을 담은 첫 전송이 500
   const store = memoryConfig({ lastSyncDate: LAST, lastSyncVersion: VERSION });
 
   // When / Then: 지금처럼 매핑된 메시지로 실패하고 설정은 쓰지 않는다
-  await assert.rejects(() => sync(store, { fetchImpl: fakeFetch({ status: 500 }) }), /Server temporarily unavailable/);
+  await assert.rejects(() => sync(store, { fetchImpl: fakeServer({ posts: [{ status: 500 }] }) }), /Server temporarily unavailable/);
   assert.equal(store.writes.length, 0);
 });
 
-test('저장_파싱실패_요청없이설정그대로', async () => {
+test('저장_파싱실패_전송없이설정그대로', async () => {
   // Given: Claude·Codex 로그 파일을 열 수 없어 parseLogs가 예외를 던짐(토큰 일부만 보내지 않기 위한 계약)
   const store = memoryConfig({ lastSyncDate: LAST, lastSyncVersion: VERSION });
-  const fetchImpl = fakeFetch(RESULT_OK);
+  const server = fakeServer();
   const parseLogs = async () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); };
 
-  // When / Then: 예외를 그대로 올리고 요청·저장을 하지 않아 다음 실행이 같은 기간을 다시 읽는다
-  await assert.rejects(() => sync(store, { parseLogs, fetchImpl }), /EACCES/);
-  assert.equal(fetchImpl.bodies.length, 0);
+  // When / Then: 예외를 그대로 올리고 전송·저장을 하지 않아 다음 실행이 같은 기간을 다시 읽는다
+  await assert.rejects(() => sync(store, { parseLogs, fetchImpl: server }), /EACCES/);
+  assert.equal(server.bodies.length, 0);
   assert.equal(store.writes.length, 0);
 });
 
-test('범위_lastSyncDate당일포함_전날제외', async () => {
-  // Given: lastSyncDate 전날과 당일 기록. 파서 대역은 parseLogs 계약(시작 날짜 포함)대로 거른다
-  const dayBefore = { record: { ...RECORD, date: '2026-10-07' }, runtime: { ...RUNTIME, date: '2026-10-07' } };
-  const onDay = { record: { ...RECORD, date: LAST }, runtime: { ...RUNTIME, date: LAST } };
-  const parseLogs = async ({ tokenFrom, runtimeFrom }) => ({
-    records: [dayBefore.record, onDay.record].filter((r) => r.date >= tokenFrom),
-    runtimes: [dayBefore.runtime, onDay.runtime].filter((r) => r.date >= runtimeFrom),
-    allSourcesRead: true,
-  });
-  const fetchImpl = fakeFetch(RESULT_OK);
-
-  // When
-  await sync(memoryConfig({ lastSyncDate: LAST, lastSyncVersion: VERSION }), { parseLogs, fetchImpl });
-
-  // Then: 당일은 다시 보내고 전날은 보내지 않는다
-  assert.deepEqual(fetchImpl.bodies[0].records, [onDay.record]);
-  assert.deepEqual(fetchImpl.bodies[0].runtimes, [onDay.runtime]);
-});
-
-test('범위_버전없음더높음더낮음_실행시간전체_토큰은lastSyncDate부터', async () => {
-  for (const lastSyncVersion of [undefined, '2026.11.0', '2026.9.1']) {
-    // Given: 버전 기록이 없거나(업데이트·지난 실행 미완료) 지금 버전과 다름(올림·내림)
-    const config = lastSyncVersion ? { lastSyncDate: LAST, lastSyncVersion } : { lastSyncDate: LAST };
-    const parseLogs = fakeParser();
-
-    // When
-    await sync(memoryConfig(config), { parseLogs });
-
-    // Then: 실행시간은 전체 기간, 토큰은 지금처럼 lastSyncDate부터
-    assert.deepEqual(parseLogs.ranges, [{ tokenFrom: LAST, runtimeFrom: null }], `lastSyncVersion=${lastSyncVersion}`);
-  }
-});
-
-test('범위_lastSyncDate없음_토큰실행시간모두전체', async () => {
-  // Given: 날짜가 없음(새 사용자·reset 후). 버전 기록이 같아도
-  const parseLogs = fakeParser();
-
-  // When
-  await sync(memoryConfig({ lastSyncVersion: VERSION }), { parseLogs });
-
-  // Then: 둘 다 전체 기간
-  assert.deepEqual(parseLogs.ranges, [{ tokenFrom: null, runtimeFrom: null }]);
-});
-
-test('저장_보낼것없고모두읽음_요청없이날짜와버전기록', async () => {
+test('저장_보낼것없음_조회1번전송0번_날짜와버전기록', async () => {
   // Given: 새 기록이 없고 모든 도구를 읽음
   const store = memoryConfig({ lastSyncDate: LAST });
-  const fetchImpl = fakeFetch(RESULT_OK);
+  const server = fakeServer({ ledger: { claude: LAST } });
 
   // When
-  const lines = await sync(store, { parseLogs: fakeParser({ records: [], runtimes: [] }), fetchImpl });
+  const lines = await sync(store, { parseLogs: fakeParser({ records: [], runtimes: [] }), fetchImpl: server });
 
-  // Then: 요청 없이 날짜와 버전을 기록한다
-  assert.equal(fetchImpl.bodies.length, 0);
+  // Then: 전송 없이 날짜와 버전을 기록하고 원장은 그대로 둔다
+  assert.deepEqual(server.requests, [`GET ${API_BASE}/api/sync/sources?deviceId=${DEVICE_ID}`]);
+  assert.deepEqual(server.ledger, { claude: LAST });
   assert.ok(lines.includes('Nothing to sync.'));
   assert.deepEqual(store.current, { lastSyncDate: TODAY, lastSyncVersion: VERSION });
 });
@@ -253,29 +394,29 @@ test('저장_rejected있어도_버전기록', async () => {
   const store = memoryConfig({ lastSyncDate: LAST });
 
   // When
-  await sync(store, { fetchImpl: fakeFetch(RESULT_REJECTED) });
+  await sync(store, { fetchImpl: fakeServer({ posts: [RESULT_REJECTED] }) });
 
   // Then: 성공으로 보고 버전을 기록한다
   assert.equal(store.current.lastSyncVersion, VERSION);
 });
 
-test('오늘_시작시한번계산_자정을넘겨도시작일로저장', async (t) => {
+test('오늘_시작시한번계산_자정을넘겨도설정과sources에시작일', async (t) => {
   // Given: 23:59:59에 시작해 파싱 중 자정을 넘긴다
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 9, 11, 23, 59, 59) });
   const parseLogs = async () => {
     t.mock.timers.setTime(new Date(2026, 9, 12, 0, 0, 5).getTime());
-    return { records: [], runtimes: [], allSourcesRead: true };
+    return { records: [RECORD], runtimes: [], allSourcesRead: true, readSources: ['claude'] };
   };
   const store = memoryConfig({});
+  const server = fakeServer();
 
   // When: 오늘을 넣지 않고 기본값을 쓴다
-  await sync(store, { parseLogs, today: undefined });
+  await sync(store, { parseLogs, fetchImpl: server, today: undefined });
 
   // Then: 시작한 날로 저장해 다음 sync가 그날을 다시 채운다
   assert.equal(store.current.lastSyncDate, '2026-10-11');
+  assert.deepEqual(server.bodies[0].sources, [{ source: 'claude', lastSyncDate: '2026-10-11' }]);
 });
-
-// ─── 6. 전송 ────────────────────────────────────────────────────────────────
 
 test('후속묶음실패_경고1줄_종료코드0_실행시간미완료', async () => {
   for (const failure of [{ status: 500 }, new TypeError('fetch failed')]) {
@@ -284,7 +425,7 @@ test('후속묶음실패_경고1줄_종료코드0_실행시간미완료', async 
     const parseLogs = fakeParser({ runtimes: runtimesOf(10_001) });
 
     // When: 예외 없이 끝난다(index.js는 예외가 없으면 종료 코드 0)
-    const lines = await sync(store, { parseLogs, fetchImpl: fakeFetch(RESULT_OK, failure) });
+    const lines = await sync(store, { parseLogs, fetchImpl: fakeServer({ posts: [RESULT_OK, failure] }) });
 
     // Then: 경고 1줄, 날짜는 오늘, 버전은 삭제
     assert.equal(warnings(lines).length, 1, String(failure.status ?? failure));
@@ -294,13 +435,13 @@ test('후속묶음실패_경고1줄_종료코드0_실행시간미완료', async 
 });
 
 test('결과본문없는2xx_경고1줄_실행시간미완료', async () => {
-  // Given: 실행시간을 모르는 서버(롤백한 옛 API)가 빈 본문으로 200
+  // Given: 실행시간 결과를 주지 않는 서버가 빈 본문으로 200
   const store = memoryConfig({ lastSyncDate: LAST, lastSyncVersion: VERSION });
 
   // When
-  const lines = await sync(store, { fetchImpl: fakeFetch({ status: 200 }) });
+  const lines = await sync(store, { fetchImpl: fakeServer({ posts: [{ status: 200 }] }) });
 
-  // Then: 경고 1줄, 토큰은 성공(날짜 이동), 실행시간은 미완료(버전 삭제)
+  // Then: 경고 1줄, 토큰은 성공(날짜 기록), 실행시간은 미완료(버전 삭제)
   assert.equal(warnings(lines).length, 1);
   assert.match(warnings(lines)[0], /did not confirm runtime records/);
   assert.deepEqual(store.current, { lastSyncDate: TODAY });
@@ -309,7 +450,7 @@ test('결과본문없는2xx_경고1줄_실행시간미완료', async () => {
 test('rejected있음_경고1줄', async () => {
   // Given: 서버가 실행시간 1개를 거부
   // When
-  const lines = await sync(memoryConfig({}), { fetchImpl: fakeFetch(RESULT_REJECTED) });
+  const lines = await sync(memoryConfig({}), { fetchImpl: fakeServer({ posts: [RESULT_REJECTED] }) });
 
   // Then: 재시도 없이 경고 1줄
   assert.equal(warnings(lines).length, 1);
@@ -320,85 +461,87 @@ test('설정저장_모든묶음뒤1회', async () => {
   // Given: 두 묶음으로 나뉘는 실행시간
   const events = [];
   const store = memoryConfig({});
-  const fetchImpl = fakeFetch(RESULT_OK);
+  const server = fakeServer();
 
   // When
   await sync(store, {
     parseLogs: fakeParser({ runtimes: runtimesOf(10_001) }),
-    fetchImpl: (...args) => { events.push('fetch'); return fetchImpl(...args); },
+    fetchImpl: (url, init) => { events.push(init.method); return server(url, init); },
     writeConfig: (cfg) => { events.push('write'); store.writeConfig(cfg); },
   });
 
-  // Then: 두 요청이 끝난 뒤 한 번만 저장
-  assert.deepEqual(events, ['fetch', 'fetch', 'write']);
+  // Then: 조회 1번과 두 전송이 끝난 뒤 한 번만 저장
+  assert.deepEqual(events, ['GET', 'POST', 'POST', 'write']);
 });
 
 // ─── 7. 사용자 유형 흐름 ────────────────────────────────────────────────────
 
-/** 같은 설정 파일로 이틀 연속 sync하고 각 실행의 파싱 범위를 돌려준다. */
-async function syncTwice(store, { firstFetch = fakeFetch(RESULT_OK) } = {}) {
+/** 같은 설정 파일과 서버로 이틀 연속 sync하고 각 실행의 파싱 범위를 돌려준다. first·second는 회차별 파서 결과, 2회차 전송은 모두 성공. */
+async function syncTwice(store, server, { first = {}, second = {} } = {}) {
   const ranges = [];
-  for (const [today, fetchImpl] of [[TODAY, firstFetch], [NEXT_DAY, fakeFetch(RESULT_OK)]]) {
-    const parseLogs = fakeParser();
-    await sync(store, { parseLogs, today, fetchImpl });
+  for (const [today, parserResult] of [[TODAY, first], [NEXT_DAY, second]]) {
+    const parseLogs = fakeParser({ readSources: ['claude', 'codex'], ...parserResult });
+    await sync(store, { parseLogs, today, fetchImpl: server });
     ranges.push(...parseLogs.ranges);
+    server.posts = [RESULT_OK];
   }
   return ranges;
 }
 
-test('새사용자_1회차둘다전체_2회차둘다lastSyncDate부터', async () => {
-  // Given: 날짜·버전 기록이 없는 설정
+test('새사용자_1회차모든도구전체_2회차읽은도구는오늘부터', async () => {
+  // Given: 날짜·버전 기록이 없는 설정, 빈 원장
   const store = fileConfig({ deviceId: DEVICE_ID });
 
   // When
-  const ranges = await syncTwice(store);
+  const ranges = await syncTwice(store, fakeServer());
 
-  // Then
+  // Then: 1회차가 원장에 오늘을 남겨 2회차는 그 날짜부터. 로그 없는 도구는 계속 전체 기간
   assert.deepEqual(ranges, [
-    { tokenFrom: null, runtimeFrom: null },
-    { tokenFrom: TODAY, runtimeFrom: TODAY },
+    { ...ALL_FULL, runtimeFull: true },
+    { ...ALL_FULL, claude: TODAY, codex: TODAY, runtimeFull: false },
   ]);
 });
 
-test('1회차실행시간미완료_2회차실행시간전체', async () => {
-  // Given: 지금 버전으로 보낸 기록이 있는 설정, 1회차 응답에 결과 본문이 없음(롤백한 옛 API)
+test('기존사용자첫sync_1회차모든도구전체_2회차읽은도구는오늘부터', async () => {
+  // Given: 옛 CLI가 남긴 lastSyncDate·lastSyncVersion이 있는 설정, 빈 원장
+  const store = fileConfig({ deviceId: DEVICE_ID, lastSyncDate: LAST, lastSyncVersion: '2026.9.1' });
+
+  // When
+  const ranges = await syncTwice(store, fakeServer());
+
+  // Then: 전환 코드 없이 1회차에 전체 기간을 보내고 원장에 등록된다
+  assert.deepEqual(ranges, [
+    { ...ALL_FULL, runtimeFull: true },
+    { ...ALL_FULL, claude: TODAY, codex: TODAY, runtimeFull: false },
+  ]);
+});
+
+test('1회차실행시간미완료_2회차원장날짜그대로_실행시간전체', async () => {
+  // Given: 원장에 LAST, 1회차는 실행시간 두 묶음 중 두 번째(sources를 실은 마지막 요청)가 500
   const store = fileConfig({ deviceId: DEVICE_ID, lastSyncDate: LAST, lastSyncVersion: VERSION });
+  const server = fakeServer({ ledger: { claude: LAST, codex: LAST }, posts: [RESULT_OK, { status: 500 }] });
 
   // When
-  const ranges = await syncTwice(store, { firstFetch: fakeFetch({ status: 200 }) });
+  const ranges = await syncTwice(store, server, { first: { runtimes: runtimesOf(10_001) } });
 
-  // Then: 2회차는 토큰만 lastSyncDate부터, 실행시간은 전체
+  // Then: 원장이 전진하지 않아 2회차도 같은 날짜부터, 버전이 지워져 실행시간은 전체 기간
   assert.deepEqual(ranges, [
-    { tokenFrom: LAST, runtimeFrom: LAST },
-    { tokenFrom: TODAY, runtimeFrom: null },
-  ]);
-});
-
-test('기존사용자업데이트_1회차실행시간만전체_2회차둘다lastSyncDate부터', async () => {
-  // Given: 2026.8.1까지의 CLI가 남긴 lastSyncDate만 있는 설정
-  const store = fileConfig({ deviceId: DEVICE_ID, lastSyncDate: LAST });
-
-  // When
-  const ranges = await syncTwice(store);
-
-  // Then
-  assert.deepEqual(ranges, [
-    { tokenFrom: LAST, runtimeFrom: null },
-    { tokenFrom: TODAY, runtimeFrom: TODAY },
+    { ...ALL_FULL, claude: LAST, codex: LAST, runtimeFull: false },
+    { ...ALL_FULL, claude: LAST, codex: LAST, runtimeFull: true },
   ]);
 });
 
 // ─── 8. 지원 종료 안내 ──────────────────────────────────────────────────────
 
-test('Deprecation헤더_대화형_노란안내1줄', async (t) => {
-  // Given: 색을 쓰는 대화형 실행, 두 묶음 응답 모두 Deprecation 헤더
+test('Deprecation헤더_대화형_조회와전송을합쳐노란안내1줄', async (t) => {
+  // Given: 색을 쓰는 대화형 실행, 조회와 두 묶음 응답 모두 Deprecation 헤더
   forceColor(t);
 
   // When
   const lines = await sync(memoryConfig({}), {
     interactive: true,
     parseLogs: fakeParser({ runtimes: runtimesOf(10_001) }),
-    fetchImpl: fakeFetch(DEPRECATED),
+    fetchImpl: fakeServer({ lookup: ledgerResponse({}, DEPRECATION), posts: [{ ...RESULT_OK, headers: DEPRECATION }] }),
   });
 
   // Then: 노란색 안내가 한 줄만
@@ -412,10 +555,78 @@ test('Deprecation헤더_헤드리스_sync.log용평문1줄', async (t) => {
   forceColor(t);
 
   // When
-  const lines = await sync(memoryConfig({}), { interactive: false, fetchImpl: fakeFetch(DEPRECATED) });
+  const lines = await sync(memoryConfig({}), {
+    interactive: false,
+    fetchImpl: fakeServer({ lookup: ledgerResponse({}, DEPRECATION), posts: [{ ...RESULT_OK, headers: DEPRECATION }] }),
+  });
 
   // Then: 색 코드 없는 한 줄이 출력(sync.log)에 남는다
   const notices = lines.filter((line) => line.includes('deprecated'));
   assert.equal(notices.length, 1);
   assert.doesNotMatch(notices[0], /\u001b\[/);
+});
+
+test('Deprecation헤더_조회응답에만_전송유무와상관없이안내1줄', async () => {
+  const cases = [
+    { label: '전송 응답에는 헤더 없음', parseLogs: fakeParser(), posts: 1 },
+    { label: '보낼 데이터 없음', parseLogs: fakeParser({ records: [], runtimes: [] }), posts: 0 },
+  ];
+  for (const { label, parseLogs, posts } of cases) {
+    // Given: 조회 응답에만 Deprecation 헤더
+    const server = fakeServer({ lookup: ledgerResponse({}, DEPRECATION) });
+
+    // When
+    const lines = await sync(memoryConfig({}), { parseLogs, fetchImpl: server });
+
+    // Then: 조회에서 받은 안내도 sync 출력(sync.log)에 1줄 남는다
+    assert.equal(server.bodies.length, posts, label);
+    assert.equal(lines.filter((line) => line.includes('deprecated')).length, 1, label);
+  }
+});
+
+// ─── 9. 읽기 실패 도구가 있을 때 원장 보류 ──────────────────────────────────
+
+test('읽기실패도구있음_그시작날짜보다이른구간을보낸도구는원장보류', async () => {
+  // Given: opencode 읽기 실패. 원장 claude는 실패 도구와 같은 날짜, codex는 더 이름, agy는 행 없음(전체 기간)
+  const cases = [
+    { label: '실패 도구 원장 없음', ledger: { claude: LAST }, expected: ['claude', 'codex', 'agy'] },
+    { label: '같은·이른 날짜, 전체 기간', ledger: { claude: LAST, codex: '2026-10-01', opencode: LAST }, expected: ['claude'] },
+  ];
+  for (const { label, ledger, expected } of cases) {
+    const server = fakeServer({ ledger });
+    const parseLogs = fakeParser({ readSources: ['claude', 'codex', 'agy'], allSourcesRead: false, failedSources: ['opencode'] });
+
+    // When
+    await sync(memoryConfig({ lastSyncVersion: VERSION }), { parseLogs, fetchImpl: server });
+
+    // Then: 실패 도구 시작 날짜보다 이른 구간을 보낸 도구는 다음 sync가 그 구간을 다시 보내게 둔다
+    assert.deepEqual(server.bodies[0].sources?.map((s) => s.source), expected, label);
+  }
+});
+
+test('새도구첫sync에같은모델쓰는도구읽기실패_다음sync에서그날짜합이복구됨', async () => {
+  // Given: 원장 claude·opencode는 LAST, 서버 (10-05, m)=7(claude 3 + opencode 4). 원장 행이 없는 codex가 10-05에 m으로 5를 씀
+  const entries = [
+    { source: 'claude', date: '2026-10-05', model: 'm', inputTok: 3, outputTok: 0, cacheReadTok: 0, cacheCreateTok: 0 },
+    { source: 'opencode', date: '2026-10-05', model: 'm', inputTok: 4, outputTok: 0, cacheReadTok: 0, cacheCreateTok: 0 },
+    { source: 'codex', date: '2026-10-05', model: 'm', inputTok: 5, outputTok: 0, cacheReadTok: 0, cacheCreateTok: 0 },
+  ];
+  /** 로컬 로그 대역: 실제 키 합집합 규칙으로 거르고 합산한다. failed 도구는 읽지 못한 것으로 본다. */
+  const logs = (failed) => async ({ fromOf }) => ({
+    records: aggregateRecords(entriesInRange(entries.filter((e) => !failed.includes(e.source)), fromOf)),
+    runtimes: [],
+    allSourcesRead: failed.length === 0,
+    failedSources: failed,
+    readSources: ['claude', 'codex', 'opencode'].filter((source) => !failed.includes(source)),
+  });
+  const server = fakeServer({ ledger: { claude: LAST, opencode: LAST } });
+  server.rows['2026-10-05|m'] = 7;
+  const store = memoryConfig({ lastSyncVersion: VERSION });
+
+  // When: 1회차는 opencode 읽기 실패, 2회차는 모두 읽힘
+  await sync(store, { parseLogs: logs(['opencode']), fetchImpl: server, today: TODAY });
+  await sync(store, { parseLogs: logs([]), fetchImpl: server, today: NEXT_DAY });
+
+  // Then: 1회차에 opencode 몫이 빠진 8로 덮였더라도, codex 원장을 보류해 2회차가 세 도구 합으로 고친다
+  assert.equal(server.rows['2026-10-05|m'], 12);
 });

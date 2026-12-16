@@ -1,19 +1,38 @@
 /**
- * sync 흐름: 기준 날짜·버전 판단 → 파싱 → 전송 → 설정 저장.
- * index.js는 불러오는 순간 CLI가 시동되어 테스트할 수 없으므로 흐름을 이 모듈로 분리했다.
+ * sync 흐름: 원장 조회 → 도구별 시작 날짜 → 파싱 → 전송 → 설정 저장.
+ * index.js는 불러오면 CLI가 시동되므로 테스트할 수 있게 흐름만 따로 둔다.
  */
 import { loadConfig, saveConfig } from './auth.js';
-import { syncRecords, printWarning, CLI_VERSION } from './sync.js';
+import { fetchSyncSources, syncRecords, printWarning, CLI_VERSION } from './sync.js';
 import { localDateOf } from './lib/dates.js';
+import { isYmdDate } from './lib/config-schema.js';
+
+/** YYYY-MM-DD에 days일을 더한다. */
+function shiftDays(date, days) {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
 
 /**
- * 로컬 로그를 파싱해 토큰·실행시간을 서버로 보내고, 모든 묶음이 끝난 뒤 설정을 한 번 저장한다.
- * 토큰은 lastSyncDate부터, 실행시간은 lastSyncVersion이 지금 버전과 같을 때만 lastSyncDate부터(다르면 전체) 보낸다.
- * parseLogs는 호출부가 넘기고 나머지 의존성은 실제 구현이 기본값이다.
+ * 원장 날짜로 도구의 시작 날짜를 정한다.
+ * @param {string|undefined} date 원장의 lastSyncDate
+ * @param {string} today YYYY-MM-DD
+ * @returns {string|null} 시작 날짜(포함). null이면 전체 기간
+ */
+function startDateOf(date, today) {
+  if (!isYmdDate(date)) return null; // 행 없음·형식 위반·없는 날짜
+  if (date <= today) return date;
+  // 시간대 이동·시계 오차로 생긴 미래 날짜. 같은 순간의 달력 날짜는 최대 2일 차이라 2일 앞당기면 빠지는 날짜가 없다
+  return date <= shiftDays(today, 2) ? shiftDays(date, -2) : null;
+}
+
+/**
+ * 서버 원장의 도구별 시작 날짜로 로그를 파싱해 보내고, 끝나면 설정을 한 번 저장한다.
+ * 실행시간은 lastSyncVersion이 지금 버전과 다르면 전체 기간. 설정의 lastSyncDate는 표시용으로만 기록한다.
  * @param {{apiBase: string, token: string, deviceId: string, parseLogs: Function,
  *          readConfig?: Function, writeConfig?: Function, fetchImpl?: Function, version?: string,
  *          today?: string, log?: Function, interactive?: boolean}} deps
- * @throws {Error} 파싱 실패나 첫 요청 실패 시(설정은 바꾸지 않는다)
+ * @throws {Error} 원장 조회·파싱·첫 전송 실패 시(설정은 바꾸지 않는다)
  */
 export async function runSyncFlow({
   apiBase,
@@ -29,12 +48,16 @@ export async function runSyncFlow({
   interactive = Boolean(process.stdin.isTTY),
 }) {
   const warn = (msg) => printWarning(msg, { interactive, log });
-  const { lastSyncDate = null, lastSyncVersion } = readConfig();
-  const tokenFrom = lastSyncDate;
-  const runtimeFrom = lastSyncVersion === version ? tokenFrom : null; // 버전이 다르면 실행시간은 전체 기간
+  let noticed = false; // 조회와 전송 묶음이 모두 지원 종료 헤더를 보내도 안내는 1줄
+  const onNotice = (msg) => { if (!noticed) warn(msg); noticed = true; };
 
-  log(`Parsing local logs... (${tokenFrom ?? 'beginning'} ~ ${today})`);
-  const { records, runtimes, allSourcesRead, failedSources = [] } = await parseLogs({ tokenFrom, runtimeFrom });
+  const ledger = await fetchSyncSources(apiBase, token, deviceId, { fetchImpl, onNotice });
+  const starts = Object.fromEntries(Object.entries(ledger).map(([source, date]) => [source, startDateOf(date, today)]));
+  const fromOf = (source) => starts[source] ?? null; // 원장에 없는 도구는 전체 기간
+  const runtimeFull = readConfig().lastSyncVersion !== version;
+
+  log(`Parsing local logs... (~ ${today})`);
+  const { records, runtimes, allSourcesRead, failedSources = [], readSources = [] } = await parseLogs({ fromOf, runtimeFull });
   log(`${records.length} records aggregated (date×model)`);
   log(`${runtimes.length} runtime records aggregated (date×source×model)`);
   if (!allSourcesRead) warn(`Could not read ${failedSources.join(', ') || 'some'} logs. They were skipped in this sync.`);
@@ -43,7 +66,13 @@ export async function runSyncFlow({
   let runtimesOk = true;
   if (hasData) {
     log('Uploading to server...');
-    const result = await syncRecords(apiBase, token, deviceId, records, runtimes, { fetchImpl, onNotice: warn });
+    // 읽은 도구만 원장을 전진시켜 읽기 실패·미설치 도구는 다음 sync가 같은 구간을 다시 읽는다.
+    // 실패 도구 시작 날짜보다 이른 구간을 보낸 도구도 보류: 그 키가 실패 도구 몫 없이 덮였기 때문
+    const failedFroms = failedSources.map(fromOf).filter(Boolean); // 원장 행이 없는 실패 도구는 다음에 전체를 다시 보냄
+    const sources = readSources
+      .filter((source) => failedFroms.every((from) => (fromOf(source) ?? '') >= from))
+      .map((source) => ({ source, lastSyncDate: today }));
+    const result = await syncRecords(apiBase, token, deviceId, records, runtimes, sources, { fetchImpl, onNotice });
     if (result.rejected > 0) warn(`${result.rejected} runtime record(s) were rejected by the server.`);
     if (result.failure) warn(`Runtime upload incomplete, it will be resent on the next sync: ${result.failure}`);
     else if (!result.runtimesOk) warn('The server did not confirm runtime records. They will be resent on the next sync.'); // API 롤백으로 실행시간을 모르는 옛 서버를 만난 경우
