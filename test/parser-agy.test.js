@@ -52,6 +52,7 @@ test('AGY sync includes all four token counters and runtime in the normal reques
     deviceId, apiBase: 'https://example.test', token: 'test', parseLogs, version: 'test',
     readConfig: () => config, writeConfig() {}, log() {},
     fetchImpl: async (_, init) => {
+      if (init.method === 'GET') return { ok: true, text: async () => '{"sources":[]}' }; // 빈 원장: 모든 도구 전체 기간
       const payload = JSON.parse(init.body);
       payloads.push(payload);
       return { ok: true, text: async () => JSON.stringify({ runtimes: { accepted: payload.runtimes.length, rejected: 0 } }) };
@@ -66,7 +67,7 @@ test('AGY sync includes all four token counters and runtime in the normal reques
   assert.deepEqual(payloads[0].runtimes.filter(row => row.source === 'agy'), [
     { date, source: 'agy', model, runtimeMs: 7000 },
   ]);
-  const later = await parseLogs({ tokenFrom: '1970-01-02', runtimeFrom: '1970-01-02' });
+  const later = await parseLogs({ fromOf: () => '1970-01-02' });
   assert.ok(later.records.every(row => row.model !== model));
   assert.ok(later.runtimes.every(row => row.source !== 'agy'));
 });

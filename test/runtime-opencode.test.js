@@ -14,6 +14,7 @@ import { createOpencodeRuntimeCollector } from '../src/runtime/opencode.js';
 // 4. opencode추출_step_start없는셸명령메시지_제외                           (엣지)
 // 5. opencode추출_time_completed없는메시지_제외                             (엣지)
 // 6. opencode추출_대기열에쌓인질문_턴시작은첫assistant생성시각              (엣지)
+// 7. opencode추출_토큰조회만실패_실행시간도실패로보고                      (실패)
 //
 // 표 구조는 upstream opencode(packages/opencode/src/session/session.sql.ts, v1.4.0)의 session·message·part를 따른다.
 
@@ -156,4 +157,19 @@ test('opencode추출_대기열에쌓인질문_턴시작은첫assistant생성시�
 
   // When / Then: 두 턴이 겹치지 않아 29초 + 10초
   assert.equal(total((await runtimeOf(dbPath)).rows), 39_000);
+});
+
+test('opencode추출_토큰조회만실패_실행시간도실패로보고', async () => {
+  // Given: 실행시간 조회는 되고 토큰 조회만 깨지는 DB(message.time_created 컬럼 이름만 바뀐 스키마)
+  const dbPath = createDb([{ id: 'ses_a', created: sec(0), messages: [user('msg_u1', 0), assistant('msg_a1', 'msg_u1', 1, 11)] }]);
+  const db = new Database(dbPath);
+  db.exec('ALTER TABLE message RENAME COLUMN time_created TO created_at');
+  db.close();
+
+  // When
+  const { ok, rows } = await runtimeOf(dbPath);
+
+  // Then: 토큰을 못 읽은 도구를 읽은 것으로 세면 원장이 전진해 그 기간 토큰이 다시 전송되지 않는다
+  assert.equal(ok, false);
+  assert.deepEqual(rows, []);
 });
