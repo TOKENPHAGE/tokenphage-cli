@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { localDateOf } from '../src/lib/dates.js';
 import { parseAgyFiles } from '../src/parsers/agy.js';
-import { createAgyDb, genData, stepMeta } from './helpers/agy-db.js';
+import { createAgyRuntimeCollector } from '../src/runtime/agy.js';
+import { createAgyDb, field, genData, message, stepMeta, varint } from './helpers/agy-db.js';
 
 // AGY 토큰 파서: conversations/*.db만 읽는다. 토큰·모델 이름은 gen_metadata, 날짜는 steps.
 
@@ -206,6 +207,7 @@ test('parseAgyFiles_깨진DB가섞임_나머지집계하고경고에경로', asy
     assert.ok(warnings[0].includes(broken));
   }
   assert.equal(errors.length, 1);
+  assert.ok(withCallback.warnings[0].includes(`(${errors[0].message})`));
 });
 
 test('parseAgyFiles_표없는DB_조용히건너뜀', async () => {
@@ -271,7 +273,7 @@ test('parseAgyFiles_sqlite로드실패_경고1줄후빈목록', async () => {
   // Then: 파일마다 경고하지 않고, 읽기 실패로 알려 원장이 전진하지 않게 한다. AGY 미설치(파일 0개)면 불러오지 않는다
   assert.deepEqual(entries, []);
   assert.equal(warnings.length, 1);
-  assert.ok(warnings[0].includes('could not load better-sqlite3'));
+  assert.ok(warnings[0].includes('could not load better-sqlite3 (no prebuilt binary)'));
   assert.equal(errors.length, 1);
   assert.deepEqual(noFiles, { entries: [], warnings: [] });
 });
@@ -292,4 +294,56 @@ test('parseAgyFiles_step번호없는gen줄_response_id로날짜연결', async ()
   // Then
   assert.deepEqual(entries.map((e) => e.date), [dateOf(at(11))]);
   assert.deepEqual(warnings, []);
+});
+
+test('parseAgyFiles_실제응답원본바이트_실행시간은나노초까지', async () => {
+  // Given: 헬퍼 인코더를 거치지 않은 바이트. 생성 {1795510878초, 994377000나노초}, 완료 {1795510888초, 300404000나노초}
+  const file = createAgyDb(dbPath(), {
+    steps: [{ idx: 1, type: RESPONSE, metadata: REAL_STEP_METADATA }],
+    gens: [{ idx: 0, data: REAL_GEN_DATA }],
+  });
+  const collector = createAgyRuntimeCollector();
+
+  // When
+  await parseAgyFiles([file], collector.onRecord, collector.onReadError);
+
+  // Then: 9.306027초
+  assert.deepEqual(collector.result().rows, [
+    { date: dateOf(REAL_CREATED_SECONDS * 1000), source: 'agy', model: 'gemini-4-neon', runtimeMs: 9306 },
+  ]);
+});
+
+test('parseAgyFiles_로컬자정직후생성_그로컬날짜', async () => {
+  // Given: 로컬 시각 6월 12일 00:00:01에 생성된 호출
+  const created = new Date(2026, 5, 12, 0, 0, 1).getTime();
+  const file = createAgyDb(dbPath(), {
+    steps: [{ idx: 1, type: RESPONSE, metadata: stepMeta({ created, completed: created + 2000, modelId: 7 }) }],
+    gens: [{ idx: 0, data: genData({ stepIndices: [1], modelId: 7, usage: { input: 4 }, name: 'gemini-4-neon' }) }],
+  });
+
+  // When
+  const { entries } = await captureWarnings(() => parseAgyFiles([file]));
+
+  // Then: 원장의 lastSyncDate와 같은 로컬 날짜
+  assert.deepEqual(entries.map((e) => e.date), ['2026-06-12']);
+});
+
+test('parseAgyFiles_토큰칸에uint64최대값_그줄만건너뜀', async () => {
+  // Given: input(#1.#4.#2)이 2^64-1(미설정 값)인 gen 줄과 정상 줄
+  const unsetInput = Buffer.from([0x10, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
+  const file = createAgyDb(dbPath(), {
+    steps: [{ idx: 1, type: RESPONSE, metadata: stepMeta({ created: at(10), completed: at(10, 2), modelId: 7 }) }],
+    gens: [
+      { idx: 0, data: message(field(2, varint(1)), field(1, message(field(3, 7), field(4, message(field(1, 7), unsetInput)), field(19, 'gemini-4-neon')))) },
+      { idx: 1, data: genData({ stepIndices: [1], modelId: 7, usage: { input: 4 }, name: 'gemini-4-neon' }) },
+    ],
+  });
+
+  // When
+  const { entries, warnings } = await captureWarnings(() => parseAgyFiles([file]));
+
+  // Then: 서버로 1.8e19 같은 값을 보내지 않는다
+  assert.deepEqual(entries.map((e) => e.inputTok), [4]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /: 1 generation\(s\) skipped/);
 });

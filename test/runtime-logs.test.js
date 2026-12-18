@@ -317,11 +317,12 @@ test('readLogs_readSources_네도구코드는서버SyncSource코드와같음', a
   });
 
   // When
-  const { readSources, entries } = await readLogs(input);
+  const { readSources, entries, runtimes } = await readLogs(input);
 
-  // Then: 서버 원장(sync_source_ledger.source)에 쌓이는 문자열이라 바꾸면 그 도구의 원장이 끊긴다
+  // Then: 서버 원장(sync_source_ledger.source)과 실행시간 source에 쌓이는 문자열이라 바꾸면 그 도구의 기록이 끊긴다
   assert.deepEqual(readSources, ['claude', 'codex', 'opencode', 'agy']);
   assert.deepEqual([...new Set(entries.map((e) => e.source))], ['claude', 'codex', 'opencode', 'agy']);
+  assert.deepEqual([...new Set(runtimes.map((r) => r.source))], ['claude', 'codex', 'opencode', 'agy']);
 });
 
 test('readLogs_readSources_opencodeDB손상이면옛JSON파일이있어도뺌', async () => {
