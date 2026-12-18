@@ -275,9 +275,9 @@ program.command('login [username]')
     }
   });
 
-// sync: 로컬 Claude Code/Codex/opencode 로그를 파싱해 서버로 업로드한다(배지 갱신). 미인증이면 안내 후 종료.
+// sync: 로컬 Claude Code/Codex/opencode/Antigravity 로그를 파싱해 서버로 업로드한다(배지 갱신). 미인증이면 안내 후 종료.
 program.command('sync')
-  .description('Sync local token usage (Claude Code, Codex, opencode) to the server')
+  .description('Sync local token usage (Claude Code, Codex, opencode, Antigravity) to the server')
   .action(async () => {
     try { await runSync(); }
     catch (err) { showError('Sync failed', err.message); process.exitCode = 1; }

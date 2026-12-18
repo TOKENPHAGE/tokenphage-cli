@@ -15,6 +15,7 @@ https://github.com/TOKENPHAGE/tokenphage-api/issues
 - [ ] Claude Code
 - [ ] Codex CLI
 - [ ] opencode
+- [ ] Antigravity
 - [ ] 모르겠음 / 전체
 
 ## 💻 환경
