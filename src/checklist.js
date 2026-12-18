@@ -1,3 +1,4 @@
+import { format } from 'node:util';
 import chalk from 'chalk';
 import { accent } from './gradient.js';
 
@@ -18,14 +19,14 @@ function canDraw(stream, env) {
 /**
  * 단계 목록을 처음부터 보여 주고, 진행 중인 단계만 스피너와 경과 시간으로 움직이는 표시.
  * 그릴 수 없는 출력이면 단계 시작마다 "<제목>..." 한 줄만 log로 남긴다.
- * 그리는 동안 log로 받은 줄은 블록이 깨지지 않게 모아 뒀다가 end()에서 블록 아래에 찍는다.
+ * 그리는 동안 log로 받은 줄과 console.warn 경고는 블록이 깨지지 않게 모아 뒀다가 end()에서 블록 아래에 찍는다.
  *
  * 돌려주는 객체의 함수:
  *   run(i, task)   i번 단계를 진행 중으로 두고 task를 실행한다. task 결과를 돌려주고, 실패하면 같은 예외를 올린다
  *   note(i, text)  i번 단계 줄 끝에 메모를 붙인다
  *   skip(i)        i번 단계를 건너뜀으로 표시한다
  *   log(line)      줄을 남긴다. 그리는 중이면 end까지 모아 둔다
- *   end()          타이머를 멈추고 모아 둔 줄을 찍는다. 실패해도 반드시 불러야 프로세스가 끝난다
+ *   end()          타이머를 멈추고 console.warn을 되돌린 뒤 모아 둔 줄을 찍는다. 실패해도 반드시 불러야 프로세스가 끝난다
  *
  * @param {string[]} titles 단계 제목
  * @param {object} [deps] 테스트에서 바꿔 넣는 출력과 환경
@@ -50,6 +51,9 @@ export function createChecklist(titles, { log = console.log, stream = process.st
   let frame = 0;
   let drawn = false;
   let timer = null;
+  // 파서가 직접 찍는 경고(opencode)가 블록 아래에 바로 찍히면 다음 그리기가 그 줄을 지우므로 end까지 모은다
+  const consoleWarn = console.warn;
+  console.warn = (...args) => { held.push(format(...args)); };
 
   const markOf = (step) => ({
     pending: chalk.dim('○'),
@@ -100,6 +104,7 @@ export function createChecklist(titles, { log = console.log, stream = process.st
     log: (line) => { held.push(line); },
     end() {
       clearInterval(timer);
+      console.warn = consoleWarn;
       for (const line of held.splice(0)) log(line);
     },
   };
