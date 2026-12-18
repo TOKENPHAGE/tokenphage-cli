@@ -20,35 +20,37 @@ import { aggregateRecords } from '../src/parser.js';
 //   1. 조회_전송보다먼저1번                                              (성공)
 //   2. 조회실패_전송0번_설정그대로_throw                                  (실패)
 //   3. 범위_원장claude만있음_claude는그날부터_나머지전체                   (성공)
-//   4. 범위_원장비었고설정에lastSyncDate있음_모든도구전체                  (엣지)
-//   5. 범위_버전같으면실행시간도원장날짜부터_다르면실행시간전체            (엣지)
-//   6. 범위_원장미래날짜_2일이내는2일앞당김_3일이상과형식위반은전체         (경계)
-//   7. 범위_원장에모르는도구_오류없이무시                                 (엣지)
-//   8. 범위_원장날짜당일포함_전날제외                                     (경계)
+//   4. 범위_버전같으면실행시간도원장날짜부터_다르면실행시간전체            (엣지)
+//   5. 범위_원장미래날짜_2일이내는2일앞당김_3일이상과형식위반은전체         (경계)
+//   6. 범위_원장에모르는도구_오류없이무시                                 (엣지)
+//   7. 범위_원장날짜당일포함_전날제외                                     (경계)
 //  [6. 전송과 설정 저장]
-//   9. 전송_sources는읽기성공도구와오늘날짜_없으면칸생략                    (성공)
-//  10. 저장_실행시간완전성공_오늘날짜와지금버전기록_다른칸보존              (성공)
-//  11. 저장_도구읽기실패_날짜와버전기록_경고1줄                           (실패)
-//  12. 저장_첫요청실패_설정그대로                                         (실패)
-//  13. 저장_파싱실패_전송없이설정그대로                                    (실패, 기준선: parseLogs 예외)
-//  14. 저장_보낼것없음_조회1번전송0번_날짜와버전기록                       (엣지)
-//  15. 저장_rejected있어도_버전기록                                       (엣지)
-//  16. 오늘_시작시한번계산_자정을넘겨도설정과sources에시작일                (엣지)
-//  17. 후속묶음실패_경고1줄_종료코드0_실행시간미완료                        (실패: 500·네트워크 오류)
-//  18. 결과본문없는2xx_경고1줄_실행시간미완료                              (엣지)
-//  19. rejected있음_경고1줄                                              (엣지)
-//  20. 설정저장_모든묶음뒤1회                                             (엣지)
+//   8. 전송_sources는읽기성공도구와오늘날짜_없으면칸생략                    (성공)
+//   9. 저장_실행시간완전성공_오늘날짜와지금버전기록_다른칸보존              (성공)
+//  10. 저장_도구읽기실패_날짜와버전기록_경고1줄                           (실패)
+//  11. 저장_첫요청실패_설정그대로                                         (실패)
+//  12. 저장_파싱실패_전송없이설정그대로                                    (실패, 기준선: parseLogs 예외)
+//  13. 저장_보낼것없음_조회1번전송0번_날짜와버전기록                       (엣지)
+//  14. 저장_rejected있어도_버전기록                                       (엣지)
+//  15. 오늘_시작시한번계산_자정을넘겨도설정과sources에시작일                (엣지)
+//  16. 후속묶음실패_경고1줄_종료코드0_실행시간미완료                        (실패: 500·네트워크 오류)
+//  17. 결과본문없는2xx_경고1줄_실행시간미완료                              (엣지)
+//  18. rejected있음_경고1줄                                              (엣지)
+//  19. 설정저장_모든묶음뒤1회                                             (엣지)
 //  [7. 사용자 유형 흐름: 같은 임시 설정 파일과 원장을 가진 서버 대역으로 sync 2회]
-//  21. 새사용자_1회차모든도구전체_2회차읽은도구는오늘부터                   (성공)
-//  22. 기존사용자첫sync_1회차모든도구전체_2회차읽은도구는오늘부터           (엣지)
-//  23. 1회차실행시간미완료_2회차원장날짜그대로_실행시간전체                 (실패)
+//  20. 새사용자_1회차모든도구전체_2회차읽은도구는오늘부터                   (성공)
+//  21. 기존사용자첫sync_1회차모든도구전체_2회차읽은도구는오늘부터           (엣지)
+//  22. 1회차실행시간미완료_2회차원장날짜그대로_실행시간전체                 (실패)
 //  [8. 지원 종료 안내]
-//  24. Deprecation헤더_대화형_조회와전송을합쳐노란안내1줄                  (성공)
-//  25. Deprecation헤더_헤드리스_sync.log용평문1줄                          (엣지)
-//  26. Deprecation헤더_조회응답에만_전송유무와상관없이안내1줄               (엣지)
+//  23. Deprecation헤더_대화형_조회와전송을합쳐노란안내1줄                  (성공)
+//  24. Deprecation헤더_헤드리스_sync.log용평문1줄                          (엣지)
+//  25. Deprecation헤더_조회응답에만_전송유무와상관없이안내1줄               (엣지)
 //  [9. 읽기 실패 도구가 있을 때 원장 보류]
-//  27. 읽기실패도구있음_그시작날짜보다이른구간을보낸도구는원장보류           (경계: 실패 도구 원장 없음·같은 날짜·이른 날짜·전체 기간)
-//  28. 새도구첫sync에같은모델쓰는도구읽기실패_다음sync에서그날짜합이복구됨   (실패)
+//  26. 읽기실패도구있음_그시작날짜보다이른구간을보낸도구는원장보류           (경계: 실패 도구 원장 없음·같은 날짜·이른 날짜·전체 기간)
+//  27. 새도구첫sync에같은모델쓰는도구읽기실패_다음sync에서그날짜합이복구됨   (실패)
+//  [10. 단계 표시]
+//  28. 단계표시_조회·파싱·전송을각단계로_보낼것없으면전송건너뜀_실패해도end      (성공·엣지·실패)
+//  29. 파일수메모_파일있는도구만_천단위쉼표_없으면안내                          (성공·엣지)
 
 const API_BASE = 'https://api.example.test';
 const TOKEN = 'jwt-abc';
@@ -217,17 +219,6 @@ test('범위_원장claude만있음_claude는그날부터_나머지전체', async
 
   // Then: 설정의 lastSyncDate가 아니라 원장으로 정한다
   assert.deepEqual(parseLogs.ranges, [{ ...ALL_FULL, claude: LAST, runtimeFull: false }]);
-});
-
-test('범위_원장비었고설정에lastSyncDate있음_모든도구전체', async () => {
-  // Given: 옛 CLI로 sync하던 기존 사용자의 새 CLI 첫 sync(원장 빈 상태)
-  const parseLogs = fakeParser();
-
-  // When
-  await sync(memoryConfig({ lastSyncDate: LAST, lastSyncVersion: VERSION }), { parseLogs, fetchImpl: fakeServer({ ledger: {} }) });
-
-  // Then: 옛 lastSyncDate를 시작 날짜로 쓰지 않는다
-  assert.deepEqual(parseLogs.ranges, [{ ...ALL_FULL, runtimeFull: false }]);
 });
 
 test('범위_버전같으면실행시간도원장날짜부터_다르면실행시간전체', async () => {
@@ -629,4 +620,69 @@ test('새도구첫sync에같은모델쓰는도구읽기실패_다음sync에서�
 
   // Then: 1회차에 opencode 몫이 빠진 8로 덮였더라도, codex 원장을 보류해 2회차가 세 도구 합으로 고친다
   assert.equal(server.rows['2026-10-05|m'], 12);
+});
+
+// ─── 10. 단계 표시 ──────────────────────────────────────────────────────────
+
+/** 단계 표시 대역: 단계 시작·끝, 메모, 건너뜀, end를 events에 남긴다. 로그는 그대로 흘려보낸다. */
+const fakeChecklist = (events) => (titles, { log }) => ({
+  run: async (i, task) => {
+    events.push(`run ${titles[i]}`);
+    const result = await task();
+    events.push(`done ${titles[i]}`);
+    return result;
+  },
+  note: (i, text) => events.push(`note ${titles[i]}: ${text}`),
+  skip: (i) => events.push(`skip ${titles[i]}`),
+  log,
+  end: () => events.push('end'),
+});
+
+test('단계표시_조회·파싱·전송을각단계로_보낼것없으면전송건너뜀_실패해도end', async () => {
+  const PARSING = `Parsing local logs (~ ${TODAY})`;
+  const cases = [
+    { label: '보낼 것 있음', parseLogs: fakeParser(), lookup: null,
+      expected: ['run Checking server', 'GET', 'done Checking server', `run ${PARSING}`, 'parse', `done ${PARSING}`,
+        'run Uploading to server', 'POST', 'done Uploading to server', 'end'] },
+    { label: '보낼 것 없음', parseLogs: fakeParser({ records: [], runtimes: [] }), lookup: null,
+      expected: ['run Checking server', 'GET', 'done Checking server', `run ${PARSING}`, 'parse', `done ${PARSING}`,
+        'skip Uploading to server', 'end'] },
+    { label: '조회 실패', parseLogs: fakeParser(), lookup: { status: 500 },
+      expected: ['run Checking server', 'GET', 'end'] },
+  ];
+  for (const { label, parseLogs, lookup, expected } of cases) {
+    // Given: 단계 안에서 일어난 일을 기록하는 단계 표시 대역
+    const events = [];
+    const server = fakeServer({ lookup });
+
+    // When
+    await sync(memoryConfig({}), {
+      checklist: fakeChecklist(events),
+      parseLogs: async (range) => { events.push('parse'); return parseLogs(range); },
+      fetchImpl: (url, init) => { events.push(init.method); return server(url, init); },
+    }).catch(() => {});
+
+    // Then: 오래 걸리는 조회·파싱·전송이 각 단계 안에서 일어나고, 실패해도 end로 표시를 끝낸다(타이머가 남으면 프로세스가 안 끝남)
+    assert.deepEqual(events, expected, label);
+  }
+});
+
+test('파일수메모_파일있는도구만_천단위쉼표_없으면안내', async () => {
+  const cases = [
+    { counts: { claude: 1204, codex: 88, opencode: 0, agy: 0 }, expected: 'Claude 1,204 · Codex 88 files' },
+    { counts: { claude: 0, codex: 0, opencode: 1, agy: 3 }, expected: 'opencode 1 · Antigravity 3 files' },
+    { counts: { claude: 0, codex: 0, opencode: 0, agy: 0 }, expected: 'no log files' },
+  ];
+  for (const { counts, expected } of cases) {
+    // Given: 로그 경로를 찾은 뒤 도구별 파일 수를 알려 주는 파서
+    const events = [];
+    const parser = fakeParser();
+    const parseLogs = async (range) => { range.onFound(counts); return parser(range); };
+
+    // When
+    await sync(memoryConfig({}), { checklist: fakeChecklist(events), parseLogs });
+
+    // Then: 파싱 단계 줄 끝에 붙일 메모
+    assert.deepEqual(events.filter((e) => e.startsWith('note')), [`note Parsing local logs (~ ${TODAY}): ${expected}`], JSON.stringify(counts));
+  }
 });

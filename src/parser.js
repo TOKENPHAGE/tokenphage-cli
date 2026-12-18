@@ -99,16 +99,34 @@ async function discoverLogPaths() {
 }
 
 /**
+ * 실제 로그 경로를 찾아 읽는다. 경로를 찾은 직후 도구별 파일 수를 onFound로 알린다.
+ * @param {object} range readLogs에 그대로 넘기는 읽을 범위
+ * @param {Function} onFound 도구별 파일 수를 받는 함수. 예: { claude: 400, codex: 12, opencode: 1, agy: 0 }
+ */
+async function readLocalLogs(range, onFound) {
+  const paths = await discoverLogPaths();
+  onFound({
+    claude: paths.claudeFiles.length,
+    codex: paths.codexFiles.length,
+    opencode: paths.opencodeDatabase ? 1 : paths.opencodeFiles.length, // DB가 있으면 그 파일 하나만 읽는다
+    agy: paths.agyFiles.length,
+  });
+  return readLogs(paths, range);
+}
+
+/**
  * 로그를 한 번 읽어 토큰 레코드와 실행시간을 함께 계산한다.
  * 토큰은 키 합집합 규칙(entriesInRange)으로, 실행시간은 도구별 시작 날짜로 거른다.
- * @param {{ fromOf?: (source: string) => string|null, runtimeFull?: boolean }} range
- *   fromOf는 도구별 시작 날짜 YYYY-MM-DD(포함) 또는 null(전체 기간). runtimeFull이면 실행시간은 모든 도구 전체 기간
- * @param {(range: object) => Promise<object>} [read] 로그 읽기 구현(테스트 주입용). readLogs와 같은 결과를 돌려준다
+ * @param {object} [range] 읽을 범위와 진행 알림. 넘기지 않은 값은 기본값을 쓴다
+ * @param {Function} [range.fromOf] 도구 이름을 받아 시작 날짜(YYYY-MM-DD, 그날 포함)를 돌려준다. null이면 전체 기간. 기본은 모든 도구 전체 기간
+ * @param {boolean} [range.runtimeFull] true면 실행시간은 모든 도구를 전체 기간으로 읽는다. 기본 false
+ * @param {Function} [range.onFound] 로그 경로를 찾은 직후 도구별 파일 수를 받는다(진행 표시용). 기본은 아무것도 안 함
+ * @param {Function} [read] 로그 읽기 구현. 기본은 실제 로그를 읽는 readLocalLogs, 테스트는 가짜를 넣는다
  * @returns {Promise<{ records: Array<{date: string, model: string, inputTok: number, outputTok: number, cacheReadTok: number, cacheCreateTok: number}>,
  *   runtimes: Array<{ date: string, source: 'claude'|'codex'|'opencode'|'agy', model: string, runtimeMs: number }>,
  *   allSourcesRead: boolean, failedSources: string[], readSources: string[] }>}
  */
-export async function parseLogs({ fromOf = () => null, runtimeFull = false } = {}, read = async (range) => readLogs(await discoverLogPaths(), range)) {
-  const { entries, ...rest } = await read({ fromOf, runtimeFull });
+export async function parseLogs({ fromOf = () => null, runtimeFull = false, onFound = () => {} } = {}, read = readLocalLogs) {
+  const { entries, ...rest } = await read({ fromOf, runtimeFull }, onFound);
   return { records: aggregateRecords(entriesInRange(entries, fromOf)), ...rest };
 }

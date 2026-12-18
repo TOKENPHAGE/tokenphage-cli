@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseLogs } from '../src/parser.js';
 
-// parseLogs가 키 합집합을 쓰고 runtimeFull을 읽기 단계로 넘기는지 본다. 규칙 자체는 token-range·runtime-logs 테스트 몫.
+// parseLogs가 키 합집합을 쓰고 runtimeFull·onFound를 읽기 단계로 넘기는지 본다. 규칙 자체는 token-range·runtime-logs 테스트 몫.
 // 읽기 단계를 대역으로 넣어 파일 시스템·환경변수를 건드리지 않는다.
 
 const MODEL = 'shared-model';
@@ -46,4 +46,20 @@ test('parseLogs_runtimeFull_읽기단계에범위를그대로넘김', async () =
   // Then: 실행시간 거르기는 읽기 단계 몫이라 같은 fromOf와 runtimeFull을 넘기고, 받은 실행시간을 그대로 돌려준다
   assert.deepEqual(read.ranges, [{ fromOf, runtimeFull: true }, { fromOf, runtimeFull: false }]);
   assert.deepEqual(full.runtimes, RUNTIMES);
+});
+
+test('parseLogs_onFound_읽기단계에넘김', async () => {
+  // Given: 로그 경로를 찾았다며 도구별 파일 수를 알리는 읽기 대역
+  const counts = { claude: 2, codex: 0, opencode: 0, agy: 1 };
+  const read = async (_range, onFound) => {
+    onFound(counts);
+    return { entries: [], runtimes: [], allSourcesRead: true, failedSources: [], readSources: [] };
+  };
+  const found = [];
+
+  // When
+  await parseLogs({ onFound: (c) => found.push(c) }, read);
+
+  // Then: 진행 표시가 파일 수를 받도록 그대로 넘긴다(빠지면 화면에서 파일 수만 조용히 사라짐)
+  assert.deepEqual(found, [counts]);
 });
