@@ -10,6 +10,7 @@ import { createChecklist } from '../src/checklist.js';
 //  2. 체크리스트_단계실패_✗고정_뒤단계○유지_같은예외_end후그리지않음              (실패)
 //  3. 체크리스트_진행중log는모았다가end에블록아래로_건너뜀–_메모는줄끝            (엣지)
 //  4. 체크리스트_비TTY·CI·dumb·옵트아웃이면제목한줄씩_log즉시_CI=false는표시       (경계: hook 자동 sync는 비TTY)
+//  5. 체크리스트_그리는중console.warn은모았다가end에블록아래로_end후원래대로          (엣지: opencode 파서가 직접 찍는 경고)
 
 const TITLES = ['Checking server', 'Parsing local logs', 'Uploading to server'];
 const NO_WRAP = '\x1b[?7l'; // 그리는 동안 자동 줄바꿈 끄기(긴 줄이 접히면 다시 그릴 줄 수가 어긋남)
@@ -135,4 +136,23 @@ test('체크리스트_비TTY·CI·dumb·옵트아웃이면제목한줄씩_log즉
     assert.deepEqual(beforeEnd, draws ? [] : ['Checking server...', 'Nothing to sync.'], label);
     assert.equal(stream.chunks.length > 0, draws, label);
   }
+});
+
+test('체크리스트_그리는중console.warn은모았다가end에블록아래로_end후원래대로', async (t) => {
+  // Given: 파싱 중 opencode 파서가 console.warn으로 직접 경고를 찍음(DB 스키마 변경)
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  const stream = fakeStream(true);
+  const output = [];
+  const original = console.warn;
+  const steps = createChecklist(TITLES, { stream, env: {}, log: (line) => output.push(line) });
+
+  // When
+  await steps.run(1, async () => console.warn('Skipping OpenCode usage: %s has no message/part table', 'opencode.db'));
+  const beforeEnd = [...output];
+  steps.end();
+
+  // Then: 블록 아래에 바로 찍히면 다음 그리기가 그 줄을 지우므로 end 때 찍고, console.warn은 원래대로 되돌린다
+  assert.deepEqual(beforeEnd, []);
+  assert.deepEqual(output, ['Skipping OpenCode usage: opencode.db has no message/part table']);
+  assert.equal(console.warn, original);
 });
