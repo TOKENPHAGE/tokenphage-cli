@@ -5,7 +5,7 @@
 
 > 먹어치운 토큰, 이젠 README에 기록하세요!
 
-Claude Code, Codex, opencode의 토큰 사용량을 모아 GitHub README에 붙일 수 있는 배지로 만들어 줍니다.
+Claude Code, Codex, opencode, Antigravity의 토큰 사용량을 모아 GitHub README에 붙일 수 있는 배지로 만들어 줍니다.
 
 ---
 

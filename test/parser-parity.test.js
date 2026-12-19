@@ -6,6 +6,8 @@ import { join } from 'path';
 import { parseClaudeFiles } from '../src/parsers/claude.js';
 import { parseCodexFiles } from '../src/parsers/codex.js';
 import { parseOpencodeFiles } from '../src/parsers/opencode.js';
+import { parseAgyFiles } from '../src/parsers/agy.js';
+import { createAgyDb, genData, stepMeta } from './helpers/agy-db.js';
 import { aggregateRecords } from '../src/parser.js';
 
 // 테스트 목록
@@ -16,8 +18,9 @@ import { aggregateRecords } from '../src/parser.js';
 // 5. aggregateRecords_동일날짜모델_병합후에도6키집합            (경계)
 // 6. parseOpencodeFiles_출력레코드_정확히6키집합                (성공)
 // 7. 세파서_출력키집합_완전히동일                              (parity 핵심 — opencode 포함)
+// 8. parseAgyFiles_출력레코드_정확히6키집합                     (성공)
 //
-// CLI→API 계약(POST /api/sync records)은 Claude/Codex/opencode 세 파서가 동일한 6키 레코드를 낼 때만
+// CLI→API 계약(POST /api/sync records)은 Claude/Codex/opencode/AGY 파서가 동일한 6키 레코드를 낼 때만
 // 성립한다. 한 파서에만 토큰 필드를 추가/개명하면 다른 파서·aggregateRecords 초기값과 조용히
 // 어긋난다(스킬의 sandbox/production parity에 대응하는 회귀). 이 테스트가 그 계약을 못박는다.
 
@@ -220,4 +223,22 @@ test('세파서_출력키집합_완전히동일', async () => {
   assert.deepEqual(keysOf(claudeEntries[0]), RECORD_KEYS);
   assert.deepEqual(keysOf(codexEntries[0]), RECORD_KEYS);
   assert.deepEqual(keysOf(opencodeEntries[0]), RECORD_KEYS);
+});
+
+test('parseAgyFiles_출력레코드_정확히6키집합', async () => {
+  // Given: AGY 대화 DB 한 호출(토큰 4종)
+  const file = createAgyDb(join(dir, `fixture-${seq++}.db`), {
+    steps: [{ idx: 1, type: 15, metadata: stepMeta({ created: Date.parse(TS), completed: Date.parse(TS) + 2000, modelId: 7 }) }],
+    gens: [{ idx: 0, data: genData({ stepIndices: [1], modelId: 7, name: 'gemini-4-neon',
+      usage: { input: 100, output: 50, cacheWrite: 10, cacheRead: 20 } }) }],
+  });
+
+  // When
+  const entries = await parseAgyFiles([file]);
+
+  // Then
+  assert.ok(entries.length >= 1);
+  for (const e of entries) {
+    assert.deepEqual(keysOf(e), RECORD_KEYS);
+  }
 });

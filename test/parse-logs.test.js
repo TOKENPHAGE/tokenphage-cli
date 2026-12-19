@@ -63,3 +63,14 @@ test('parseLogs_onFound_읽기단계에넘김', async () => {
   // Then: 진행 표시가 파일 수를 받도록 그대로 넘긴다(빠지면 화면에서 파일 수만 조용히 사라짐)
   assert.deepEqual(found, [counts]);
 });
+
+test('parseLogs_읽기실패도구_failedSources와allSourcesRead전달', async () => {
+  // Given: AGY를 읽지 못한 읽기 결과
+  const read = async () => ({ entries: [], runtimes: [], allSourcesRead: false, failedSources: ['agy'], readSources: ['codex'] });
+
+  // When
+  const { allSourcesRead, failedSources, readSources } = await parseLogs({}, read);
+
+  // Then: sync가 이 값으로 그 도구의 원장을 전진시키지 않는다
+  assert.deepEqual({ allSourcesRead, failedSources, readSources }, { allSourcesRead: false, failedSources: ['agy'], readSources: ['codex'] });
+});

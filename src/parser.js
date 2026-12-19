@@ -1,6 +1,6 @@
 import { glob } from 'glob';
 import { homedir } from 'os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { resolveClaudeDirs, resolveOpencodeDirs } from './lib/paths.js';
 import { getCustomClaudePaths } from './auth.js';
 import { readLogs } from './runtime/read-logs.js';
@@ -80,22 +80,9 @@ async function discoverLogPaths() {
   }
 
   const agyHome = (process.env.TOKENPHAGE_AGY_HOME || join(homedir(), '.gemini', 'antigravity-cli')).replaceAll('\\', '/');
-  const [agyDatabases, agyTranscripts] = await Promise.all([
-    globSorted(`${agyHome}/conversations/*.db`),
-    globSorted(`${agyHome}/brain/*/.system_generated/logs/transcript.jsonl`),
-  ]);
-  // 같은 대화의 DB와 transcript를 묶어 step index가 겹치는 사용량을 한 번만 센다.
-  const agyFiles = new Map();
-  for (const transcript of agyTranscripts) {
-    const id = transcript.split(/[\\/]/).at(-4);
-    agyFiles.set(id, { transcript });
-  }
-  for (const database of agyDatabases) {
-    const id = basename(database, '.db');
-    agyFiles.set(id, { ...agyFiles.get(id), database });
-  }
+  const agyFiles = await globSorted(`${agyHome}/conversations/*.db`);
 
-  return { claudeFiles, codexFiles, opencodeDatabase, opencodeFiles, agyFiles: [...agyFiles.values()] };
+  return { claudeFiles, codexFiles, opencodeDatabase, opencodeFiles, agyFiles };
 }
 
 /**
