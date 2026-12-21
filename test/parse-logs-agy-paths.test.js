@@ -14,6 +14,7 @@ let parseLogs;
 before(async () => {
   home = mkdtempSync(join(tmpdir(), 'tkpg-agy-home-'));
   process.env.HOME = home;
+  process.env.USERPROFILE = home; // Windows의 os.homedir()는 HOME이 아니라 USERPROFILE을 읽는다
   for (const key of ['TOKENPHAGE_AGY_HOME', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) delete process.env[key];
   ({ parseLogs } = await import('../src/parser.js')); // 설정 경로가 import 시점의 HOME으로 정해지므로 HOME을 바꾼 뒤 불러온다
 });
