@@ -8,6 +8,8 @@ import { readLogs } from '../src/runtime/read-logs.js';
 import { parseClaudeFiles } from '../src/parsers/claude.js';
 import { parseCodexFiles } from '../src/parsers/codex.js';
 import { parseOpencodeDatabase } from '../src/parsers/opencode.js';
+import { parseAgyFiles } from '../src/parsers/agy.js';
+import { createAgyDb, genData, stepMeta } from './helpers/agy-db.js';
 
 // 테스트 목록 (로그 한 번 읽기와 소스 합치기 — 소스를 합치는 규칙은 이 파일에서만 검사한다)
 // 1. readLogs_세소스결과_날짜소스모델로합침                                   (해피)
@@ -15,9 +17,15 @@ import { parseOpencodeDatabase } from '../src/parsers/opencode.js';
 // 3. readLogs_claude파일을열수없음_예외                                       (실패)
 // 4. readLogs_같은모델을ClaudeCode와opencode에서씀_source가다른두줄           (엣지)
 // 5. readLogs_source는모델이름과상관없이읽은로그로정함                        (엣지)
-// 6. readLogs_runtimeFrom_그날짜포함이후만                                    (경곗값)
+// 6. readLogs_도구별시작날짜_실행시간을그도구날짜로거름_runtimeFull이면전체       (경곗값)
 // 7. readLogs_로그없는소스_성공조건에서뺌                                     (엣지)
-// 8. readLogs_같은읽기의토큰항목_수집기없이읽은결과와같음                     (회귀)
+// 8. readLogs_같은읽기의토큰항목_수집기없이읽은결과에도구표기만더함             (회귀)
+// [readSources: 로그가 있고 읽기에 성공한 도구. sync 요청의 sources가 된다]
+// 9. readLogs_readSources_읽기실패도구와로그없는도구는뺌                      (실패)
+// 10. readLogs_readSources_opencode옛JSON저장소는파일이있으면읽기성공           (엣지)
+// 11. readLogs_readSources_네도구코드는서버SyncSource코드와같음               (계약)
+// 12. readLogs_readSources_opencodeDB손상이면옛JSON파일이있어도뺌            (실패)
+// 13. readLogs_AGY_DB하나손상_다른소스결과유지하고failedSources에agy          (실패)
 
 const SHAPES = {
   humanPrompt: {
@@ -111,8 +119,24 @@ function opencodeDb(model, seconds, day = 10) {
   return path;
 }
 
-function paths({ claudeFiles = [], codexFiles = [], opencodeDatabase = null, opencodeFiles = [] } = {}) {
-  return { claudeFiles, codexFiles, opencodeDatabase, opencodeFiles };
+/** AGY 대화 DB 하나: 응답 step 1줄과 그 step을 가리키는 gen 1줄(토큰 사용량). */
+function agyDb(model) {
+  const path = join(root, `c${seq++}`, 'conversations', 'a.db');
+  mkdirSync(dirname(path), { recursive: true });
+  return createAgyDb(path, {
+    steps: [{ idx: 1, type: 15, metadata: stepMeta({ created: localMs(10, 0), completed: localMs(10, 2), modelId: 7 }) }],
+    gens: [{ idx: 0, data: genData({ stepIndices: [1], modelId: 7, usage: { input: 4, output: 2 }, name: model }) }],
+  });
+}
+
+function brokenAgyDb() {
+  const path = join(root, `c${seq++}-agy.db`);
+  writeFileSync(path, 'not a sqlite file');
+  return path;
+}
+
+function paths({ claudeFiles = [], codexFiles = [], opencodeDatabase = null, opencodeFiles = [], agyFiles = [] } = {}) {
+  return { claudeFiles, codexFiles, opencodeDatabase, opencodeFiles, agyFiles };
 }
 
 async function quietly(fn) {
@@ -195,15 +219,32 @@ test('readLogs_source는모델이름과상관없이읽은로그로정함', async
   assert.deepEqual(pick(runtimes).map((r) => [r[1], r[2]]), [['codex', 'claude-sonnet-4-5'], ['opencode', 'gpt-5.1-codex']]);
 });
 
-test('readLogs_runtimeFrom_그날짜포함이후만', async () => {
-  // Given: 6/9, 6/10, 6/11에 각 10초
-  const input = paths({ claudeFiles: [9, 10, 11].map((day) => claudeSession('claude-opus-4-1', 10, day)) });
+test('readLogs_도구별시작날짜_실행시간을그도구날짜로거름_runtimeFull이면전체', async () => {
+  // Given: Claude는 6/9·6/10·6/11에 각 10초이고 6/10부터, Codex는 6/9에 20초이고 원장에 행이 없음(전체 기간)
+  const input = paths({
+    claudeFiles: [9, 10, 11].map((day) => claudeSession('claude-opus-4-1', 10, day)),
+    codexFiles: [codexRollout('gpt-5.1-codex', 20, 9)],
+  });
+  const fromOf = (source) => ({ claude: '2026-06-10' })[source] ?? null;
 
   // When
-  const { runtimes } = await readLogs(input, '2026-06-10');
+  const ranged = await readLogs(input, { fromOf });
+  const full = await readLogs(input, { fromOf, runtimeFull: true });
 
-  // Then: 기준 날짜 당일은 포함, 하루 전은 제외
-  assert.deepEqual(pick(runtimes).map((r) => r[0]), ['2026-06-10', '2026-06-11']);
+  // Then: Claude는 시작 날짜 당일부터, Codex는 같은 6/9도 남는다. 버전이 바뀐 sync(runtimeFull)는 모든 도구 전체 기간
+  assert.deepEqual(pick(ranged.runtimes).map((r) => [r[0], r[1]]), [
+    ['2026-06-10', 'claude'],
+    ['2026-06-11', 'claude'],
+    ['2026-06-09', 'codex'],
+  ]);
+  assert.deepEqual(pick(full.runtimes).map((r) => [r[0], r[1]]), [
+    ['2026-06-09', 'claude'],
+    ['2026-06-10', 'claude'],
+    ['2026-06-11', 'claude'],
+    ['2026-06-09', 'codex'],
+  ]);
+  // 토큰 항목은 여기서 거르지 않는다(키 합집합은 parseLogs 몫)
+  assert.equal(ranged.entries.length, 4);
 });
 
 test('readLogs_로그없는소스_성공조건에서뺌', async () => {
@@ -219,21 +260,95 @@ test('readLogs_로그없는소스_성공조건에서뺌', async () => {
   assert.deepEqual(results.map((r) => [r.allSourcesRead, r.runtimes.length]), [[true, 1], [true, 1], [true, 0]]);
 });
 
-test('readLogs_같은읽기의토큰항목_수집기없이읽은결과와같음', async () => {
+test('readLogs_같은읽기의토큰항목_수집기없이읽은결과에도구표기만더함', async () => {
   // Given
   const claudeFiles = [claudeSession('claude-opus-4-1', 10)];
   const codexFiles = [codexRollout('gpt-5.1-codex', 20)];
   const opencodeDatabase = opencodeDb('claude-haiku-4-5', 30);
+  const agyFiles = [agyDb('agy-model')];
 
   // When
-  const { entries } = await readLogs(paths({ claudeFiles, codexFiles, opencodeDatabase }));
+  const { entries } = await readLogs(paths({ claudeFiles, codexFiles, opencodeDatabase, agyFiles }));
+  const tag = (source) => (entry) => ({ ...entry, source });
   const plain = [
-    ...await parseClaudeFiles(claudeFiles),
-    ...await parseCodexFiles(codexFiles),
-    ...await parseOpencodeDatabase(opencodeDatabase),
+    ...(await parseClaudeFiles(claudeFiles)).map(tag('claude')),
+    ...(await parseCodexFiles(codexFiles)).map(tag('codex')),
+    ...(await parseOpencodeDatabase(opencodeDatabase)).map(tag('opencode')),
+    ...(await parseAgyFiles(agyFiles)).map(tag('agy')),
   ];
 
-  // Then: 실행시간을 함께 모아도 토큰 항목은 바뀌지 않는다
-  assert.ok(plain.length === 3);
+  // Then: 실행시간을 함께 모아도 토큰 값은 바뀌지 않고, 항목마다 읽은 도구가 붙는다
+  assert.ok(plain.length === 4);
   assert.deepEqual(entries, plain);
+});
+
+test('readLogs_readSources_읽기실패도구와로그없는도구는뺌', async () => {
+  // Given: Claude는 읽힘, opencode.db와 AGY DB는 손상, Codex는 로그 없음(미설치)
+  const broken = join(root, `c${seq++}-opencode.db`);
+  writeFileSync(broken, 'not a sqlite file');
+  const input = paths({ claudeFiles: [claudeSession('claude-opus-4-1', 10)], opencodeDatabase: broken, agyFiles: [brokenAgyDb()] });
+
+  // When
+  const { readSources, failedSources } = await quietly(() => readLogs(input));
+
+  // Then: 원장이 전진하지 않아야 다음 sync가 같은 구간을 다시 읽는다
+  assert.deepEqual(readSources, ['claude']);
+  assert.deepEqual(failedSources, ['opencode', 'agy']);
+});
+
+test('readLogs_readSources_opencode옛JSON저장소는파일이있으면읽기성공', async () => {
+  // Given: DB가 없는 옛 opencode. 손상 파일도 섞임(parseOpencodeFiles는 파일별로 건너뛰어 실패 신호가 없다)
+  const opencodeFiles = [writeFile('storage/message/m.json', ['{}']), writeFile('storage/part/p.json', ['{broken'])];
+
+  // When
+  const results = await Promise.all([paths({ opencodeFiles }), paths()].map((p) => readLogs(p)));
+
+  // Then: 파일이 있으면 읽은 도구, 없으면 미설치
+  assert.deepEqual(results.map((r) => r.readSources), [['opencode'], []]);
+});
+
+test('readLogs_readSources_네도구코드는서버SyncSource코드와같음', async () => {
+  // Given: 네 도구 로그가 모두 있음
+  const input = paths({
+    claudeFiles: [claudeSession('claude-opus-4-1', 10)],
+    codexFiles: [codexRollout('gpt-5.1-codex', 20)],
+    opencodeDatabase: opencodeDb('claude-haiku-4-5', 30),
+    agyFiles: [agyDb('agy-model')],
+  });
+
+  // When
+  const { readSources, entries, runtimes } = await readLogs(input);
+
+  // Then: 서버 원장(sync_source_ledger.source)과 실행시간 source에 쌓이는 문자열이라 바꾸면 그 도구의 기록이 끊긴다
+  assert.deepEqual(readSources, ['claude', 'codex', 'opencode', 'agy']);
+  assert.deepEqual([...new Set(entries.map((e) => e.source))], ['claude', 'codex', 'opencode', 'agy']);
+  assert.deepEqual([...new Set(runtimes.map((r) => r.source))], ['claude', 'codex', 'opencode', 'agy']);
+});
+
+test('readLogs_readSources_opencodeDB손상이면옛JSON파일이있어도뺌', async () => {
+  // Given: opencode.db는 손상, 마이그레이션 전 옛 JSON 파일도 남아 있음
+  const broken = join(root, `c${seq++}-opencode.db`);
+  writeFileSync(broken, 'not a sqlite file');
+  const input = paths({ opencodeDatabase: broken, opencodeFiles: [writeFile('storage/message/m.json', ['{}'])] });
+
+  // When
+  const { readSources, failedSources } = await quietly(() => readLogs(input));
+
+  // Then: DB가 있으면 DB 결과만 보고, 옛 파일로 읽기 성공을 대신하지 않는다
+  assert.deepEqual(readSources, []);
+  assert.deepEqual(failedSources, ['opencode']);
+});
+
+test('readLogs_AGY_DB하나손상_다른소스결과유지하고failedSources에agy', async () => {
+  // Given: AGY 대화 DB 2개 중 1개만 손상, Claude는 정상
+  const input = paths({ claudeFiles: [claudeSession('claude-opus-4-1', 10)], agyFiles: [agyDb('gemini-4-neon'), brokenAgyDb()] });
+
+  // When
+  const { runtimes, entries, failedSources, readSources } = await quietly(() => readLogs(input));
+
+  // Then: 깨진 DB만 빠지고, AGY 원장은 전진하지 않는다
+  assert.deepEqual(pick(runtimes).filter((r) => r[1] === 'claude'), [['2026-06-10', 'claude', 'claude-opus-4-1', 10_000]]);
+  assert.deepEqual(entries.filter((e) => e.source === 'agy').map((e) => [e.model, e.inputTok]), [['gemini-4-neon', 4]]);
+  assert.deepEqual(failedSources, ['agy']);
+  assert.deepEqual(readSources, ['claude']);
 });

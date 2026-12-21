@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { syncRecords, resetData, mapServerError, apiFetch } from '../src/sync.js';
+import { syncRecords, resetData, mapServerError, apiFetch, fetchSyncSources } from '../src/sync.js';
 import { gistLogin } from '../src/auth.js';
 
 // 테스트 목록
@@ -26,6 +26,19 @@ import { gistLogin } from '../src/auth.js';
 // 17. mapServerError_410·426_업데이트안내                       (실패)
 // 18. apiFetch_Deprecation·Sunset·Link헤더_안내1줄             (성공)
 // 19. apiFetch_지원종료헤더없음_안내없이통과                    (엣지: headers 없음·get 없음 포함)
+// [도구별 원장 조회·쓰기] 흐름(조회 순서·중단·저장)은 sync-flow.test.js
+// 20. fetchSyncSources_200_원장주소로GET_도구별날짜맵                 (성공)
+// 21. fetchSyncSources_빈원장_빈맵                                    (경계)
+// 22. fetchSyncSources_모양이다른항목_그항목만버림                    (엣지)
+// 23. fetchSyncSources_2xx아님_mapServerError메시지로throw             (실패: 401·404·500)
+// 24. fetchSyncSources_2xx인데본문이상_throw                          (실패: 비JSON·빈 본문·sources 없음·배열 아님)
+// 25. syncRecords_sources있음_한요청이면그요청에실림                  (성공)
+// 26. syncRecords_sources빈목록_칸생략                                (경계)
+// 27. syncRecords_실행시간10001개_sources는마지막요청에만              (경계)
+// 28. syncRecords_실행시간10000개·20000개_sources는마지막요청에만        (경계: 묶음 크기의 배수)
+// 29. syncRecords_중간요청실패_sources어느요청에도없음                 (실패)
+// 30. syncRecords_실행시간10001개_첫응답결과본문없음_후속요청없이미완료     (엣지: 결과를 모르는 서버)
+// 31. fetchSyncSources_deviceId특수문자_쿼리값인코딩                    (엣지)
 //
 // syncRecords/resetData는 전역 fetch만 사용하므로(node-fetch 의존 없음) globalThis.fetch를
 // 스텁해 네트워크·DB 없이 요청 계약(URL·메서드·헤더·바디 shape)과 에러 처리를 고정한다.
@@ -245,9 +258,13 @@ test('API요청_sync·reset·auth_모두이름표UA', async () => {
   await syncRecords(API_BASE, TOKEN, DEVICE_ID, RECORDS);
   await resetData(API_BASE, TOKEN);
   await assert.rejects(() => gistLogin(API_BASE, 'octocat'), /Challenge request failed/);
+  await fetchSyncSources(API_BASE, TOKEN, DEVICE_ID, { fetchImpl: async (url, init) => {
+    agents.push(init.headers['User-Agent']);
+    return { ok: true, status: 200, text: async () => '{"sources":[]}' };
+  } });
 
-  // Then: 세 요청 모두 같은 이름표를 붙인다
-  assert.deepEqual(agents, [EXPECTED_UA, EXPECTED_UA, EXPECTED_UA]);
+  // Then: 네 요청 모두 같은 이름표를 붙인다
+  assert.deepEqual(agents, [EXPECTED_UA, EXPECTED_UA, EXPECTED_UA, EXPECTED_UA]);
 });
 
 test('mapServerError_410·426_업데이트안내', () => {
@@ -297,4 +314,179 @@ test('apiFetch_지원종료헤더없음_안내없이통과', async () => {
 
   // Then: 예외도 안내도 없다
   assert.deepEqual(notices, []);
+});
+
+// ── 도구별 원장 조회·쓰기 ─────────────────────────────────────
+
+const SOURCES = [{ source: 'claude', lastSyncDate: '2026-06-10' }];
+
+test('fetchSyncSources_200_원장주소로GET_도구별날짜맵', async () => {
+  // Given: 두 도구의 원장 행
+  stubFetch({ ok: true, status: 200, body: JSON.stringify({ sources: [
+    { source: 'claude', lastSyncDate: '2026-12-14' },
+    { source: 'codex', lastSyncDate: '2026-12-10' },
+  ] }) });
+
+  // When
+  const ledger = await fetchSyncSources(API_BASE, TOKEN, DEVICE_ID);
+
+  // Then: 주소·메서드·인증 헤더가 계약과 같고, 도구별 날짜 맵을 돌려준다
+  assert.equal(calls.length, 1);
+  const { url, init } = calls[0];
+  assert.equal(url, `${API_BASE}/api/sync/sources?deviceId=${DEVICE_ID}`);
+  assert.equal(init.method, 'GET');
+  assert.equal(init.headers['Authorization'], `Bearer ${TOKEN}`);
+  assert.equal(init.body, undefined);
+  assert.deepEqual(ledger, { claude: '2026-12-14', codex: '2026-12-10' });
+});
+
+test('fetchSyncSources_빈원장_빈맵', async () => {
+  // Given: 처음 보는 기기(행 없음)
+  stubFetch({ ok: true, status: 200, body: '{"sources":[]}' });
+
+  // When
+  const ledger = await fetchSyncSources(API_BASE, TOKEN, DEVICE_ID);
+
+  // Then
+  assert.deepEqual(ledger, {});
+});
+
+test('fetchSyncSources_모양이다른항목_그항목만버림', async () => {
+  // Given: 올바른 항목 하나와 모양이 다른 항목들
+  stubFetch({ ok: true, status: 200, body: JSON.stringify({ sources: [
+    null,
+    'claude',
+    { source: 'codex' },
+    { lastSyncDate: '2026-12-10' },
+    { source: 7, lastSyncDate: '2026-12-10' },
+    { source: 'opencode', lastSyncDate: 20261210 },
+    { source: 'agy', lastSyncDate: '2026-12-12' },
+  ] }) });
+
+  // When
+  const ledger = await fetchSyncSources(API_BASE, TOKEN, DEVICE_ID);
+
+  // Then: 날짜 형식 판단은 흐름 몫이라 여기서는 모양만 본다
+  assert.deepEqual(ledger, { agy: '2026-12-12' });
+});
+
+test('fetchSyncSources_2xx아님_mapServerError메시지로throw', async () => {
+  for (const status of [401, 404, 500]) {
+    // Given: 인증 만료·옛 서버·서버 오류
+    stubFetch({ ok: false, status, body: 'boom' });
+
+    // When / Then: 응답 원문 대신 sync 전송과 같은 매핑 메시지
+    await assert.rejects(
+      () => fetchSyncSources(API_BASE, TOKEN, DEVICE_ID),
+      (err) => err.message === mapServerError(status, 'boom'),
+      String(status),
+    );
+  }
+});
+
+test('fetchSyncSources_2xx인데본문이상_throw', async () => {
+  // Given: 빈 결과로 읽으면 모든 도구가 전체 기간을 보내게 되는 본문들
+  for (const body of ['<html>gateway</html>', '', 'null', '{}', '{"sources":null}', '{"sources":{}}', '{"sources":"claude"}']) {
+    stubFetch({ ok: true, status: 200, body });
+
+    // When / Then: 파싱 원문 대신 안내 메시지
+    await assert.rejects(
+      () => fetchSyncSources(API_BASE, TOKEN, DEVICE_ID),
+      (err) => err.message === 'Unexpected server response. Nothing was uploaded; please try again later.',
+      JSON.stringify(body),
+    );
+  }
+});
+
+test('syncRecords_sources있음_한요청이면그요청에실림', async () => {
+  // Given
+  stubFetch({ ok: true, status: 200, body: RUNTIME_RESULT });
+
+  // When
+  await syncRecords(API_BASE, TOKEN, DEVICE_ID, RECORDS, RUNTIMES, SOURCES);
+
+  // Then: 토큰·실행시간·원장 날짜를 한 본문에 싣는다
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { deviceId: DEVICE_ID, records: RECORDS, runtimes: RUNTIMES, sources: SOURCES });
+});
+
+test('syncRecords_sources빈목록_칸생략', async () => {
+  // Given: 실행시간이 있는 요청과 없는 요청
+  for (const runtimes of [RUNTIMES, []]) {
+    stubFetch({ ok: true, status: 200, body: RUNTIME_RESULT });
+
+    // When
+    await syncRecords(API_BASE, TOKEN, DEVICE_ID, RECORDS, runtimes, []);
+
+    // Then: sources 칸 자체가 없다(옛 CLI와 같은 본문)
+    assert.equal('sources' in JSON.parse(calls[0].init.body), false, `runtimes=${runtimes.length}`);
+  }
+});
+
+test('syncRecords_실행시간10001개_sources는마지막요청에만', async () => {
+  // Given
+  stubFetch({ ok: true, status: 200, body: RUNTIME_RESULT });
+
+  // When
+  await syncRecords(API_BASE, TOKEN, DEVICE_ID, RECORDS, runtimesOf(10_001), SOURCES);
+
+  // Then
+  const bodies = calls.map(({ init }) => JSON.parse(init.body));
+  assert.deepEqual(bodies.map((body) => body.sources), [undefined, SOURCES]);
+});
+
+test('syncRecords_실행시간10000개·20000개_sources는마지막요청에만', async () => {
+  for (const [count, expected] of [[10_000, [SOURCES]], [20_000, [undefined, SOURCES]]]) {
+    // Given: 실행시간이 묶음 크기의 배수
+    stubFetch({ ok: true, status: 200, body: RUNTIME_RESULT });
+
+    // When
+    await syncRecords(API_BASE, TOKEN, DEVICE_ID, RECORDS, runtimesOf(count), SOURCES);
+
+    // Then: 남는 묶음이 없어도 마지막 요청에 실린다(어디에도 안 실리면 원장이 영영 전진하지 않음)
+    assert.deepEqual(calls.map(({ init }) => JSON.parse(init.body).sources), expected, String(count));
+  }
+});
+
+test('syncRecords_중간요청실패_sources어느요청에도없음', async () => {
+  // Given: 세 요청 중 두 번째가 500
+  const bodies = [];
+  globalThis.fetch = async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return bodies.length === 2
+      ? { ok: false, status: 500, text: async () => '' }
+      : { ok: true, status: 200, text: async () => RUNTIME_RESULT };
+  };
+
+  // When
+  const result = await syncRecords(API_BASE, TOKEN, DEVICE_ID, RECORDS, runtimesOf(20_001), SOURCES);
+
+  // Then: 마지막 요청을 보내지 않아 원장이 전진하지 않는다
+  assert.equal(result.runtimesOk, false);
+  assert.equal(bodies.length, 2);
+  assert.ok(bodies.every((body) => !('sources' in body)));
+});
+
+test('syncRecords_실행시간10001개_첫응답결과본문없음_후속요청없이미완료', async () => {
+  // Given: 첫 요청이 2xx인데 실행시간 결과 본문이 없음
+  stubFetch({ ok: true, status: 200, body: '' });
+
+  // When
+  const result = await syncRecords(API_BASE, TOKEN, DEVICE_ID, RECORDS, runtimesOf(10_001), SOURCES);
+
+  // Then: 남은 묶음과 sources를 보내지 않아 원장이 전진하지 않는다
+  assert.equal(calls.length, 1);
+  assert.ok(calls.every(({ init }) => !('sources' in JSON.parse(init.body))));
+  assert.equal(result.runtimesOk, false);
+});
+
+test('fetchSyncSources_deviceId특수문자_쿼리값인코딩', async () => {
+  // Given: 손상된 설정에서 올 수 있는 공백·&·/·=·비ASCII
+  stubFetch({ ok: true, status: 200, body: '{"sources":[]}' });
+
+  // When
+  await fetchSyncSources(API_BASE, TOKEN, 'a b&c/d=é한');
+
+  // Then: 쿼리 구분자로 읽히지 않게 값 전체를 인코딩한다
+  assert.equal(calls[0].url, `${API_BASE}/api/sync/sources?deviceId=a%20b%26c%2Fd%3D%C3%A9%ED%95%9C`);
 });

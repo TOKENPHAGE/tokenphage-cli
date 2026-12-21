@@ -1,6 +1,6 @@
 import { localDateOf } from '../lib/dates.js';
 
-// 공통 타임라인 합산기. 세 소스의 추출기가 만든 실행 단위를 같은 규칙으로 더한다.
+// 공통 타임라인 합산기. 각 소스의 추출기가 만든 실행 단위를 같은 규칙으로 더한다.
 //  - 실행 단위마다 이벤트를 시간순으로 정렬하고, 턴(시작 ~ 마지막 응답·도구 결과) 안의 간격만 센다.
 //  - 간격 하나는 시작 시점부터 GAP_CAP_MS까지만 센다.
 //  - 로컬 자정에서 나눠 날짜별로 넣고, 간격이 시작될 때 일하던 모델에 귀속한다.
@@ -19,7 +19,7 @@ const GAP_CAP_MS = 300_000;
 
 /**
  * 메인 세션·서브에이전트처럼 따로 계산해서 더하는 실행 단위.
- * @typedef {{ source: 'claude'|'codex'|'opencode', events: RuntimeEvent[] }} RuntimeUnit
+ * @typedef {{ source: 'claude'|'codex'|'opencode'|'agy', events: RuntimeEvent[] }} RuntimeUnit
  */
 
 /** <synthetic>처럼 '<'로 시작하는 값은 모델로 치지 않는다(토큰 파서와 같은 기준). */

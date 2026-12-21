@@ -164,7 +164,7 @@ async function runAdvanced(apiBase, cfg) {
     await pauseForEnter();
     return;
   }
-  // 2단계: 로컬 워터마크(lastSyncDate·lastSyncVersion) 제거 후 전체 재-sync. 재-sync가 실패해도 서버 삭제는 이미 완료됐음을 명확히 안내.
+  // 2단계: 로컬 lastSyncDate(표시용)·lastSyncVersion 제거 후 재-sync. 서버 reset이 도구별 원장도 지워 전체 기간을 다시 보낸다. 재-sync가 실패해도 서버 삭제는 이미 완료됐음을 명확히 안내.
   clearSyncState();
   console.log(accent('  [OK] Server data reset.') + ' Re-syncing from scratch...');
   try {
@@ -275,9 +275,9 @@ program.command('login [username]')
     }
   });
 
-// sync: 로컬 Claude Code/Codex/opencode 로그를 파싱해 서버로 업로드한다(배지 갱신). 미인증이면 안내 후 종료.
+// sync: 로컬 Claude Code/Codex/opencode/Antigravity 로그를 파싱해 서버로 업로드한다(배지 갱신). 미인증이면 안내 후 종료.
 program.command('sync')
-  .description('Sync local token usage (Claude Code, Codex, opencode) to the server')
+  .description('Sync local token usage (Claude Code, Codex, opencode, Antigravity) to the server')
   .action(async () => {
     try { await runSync(); }
     catch (err) { showError('Sync failed', err.message); process.exitCode = 1; }

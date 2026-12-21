@@ -83,30 +83,60 @@ async function runtimeResult(res) {
 }
 
 /**
+ * 이 기기의 도구별 마지막 sync 날짜를 서버 원장에서 조회한다 (GET /api/sync/sources).
+ * 날짜 형식은 보지 않는다. 시작 날짜 계산은 sync 흐름 몫이다.
+ * @param {string} apiBase  API 서버 base URL
+ * @param {string} token    Bearer JWT
+ * @param {string} deviceId 기기 식별 UUID
+ * @param {{fetchImpl?: Function, onNotice?: (msg: string) => void}} [deps]
+ * @returns {Promise<Record<string, string>>} {source: lastSyncDate}. source·lastSyncDate가 문자열이 아닌 항목은 버린다
+ * @throws {Error} 2xx가 아니면 mapServerError 메시지, 2xx인데 본문이 JSON이 아니거나 sources가 배열이 아니면 throw
+ */
+export async function fetchSyncSources(apiBase, token, deviceId, { fetchImpl, onNotice = printWarning } = {}) {
+  const res = await apiFetch(`${apiBase}/api/sync/sources?deviceId=${encodeURIComponent(deviceId)}`, {
+    method: 'GET',
+    headers: { 'Authorization': `Bearer ${token}` },
+  }, { fetchImpl, onNotice });
+  const text = await res.text();
+  if (!res.ok) throw new Error(mapServerError(res.status, text));
+
+  let sources;
+  try { sources = JSON.parse(text)?.sources; } catch { /* 비JSON은 아래에서 실패 */ }
+  // 빈 원장으로 읽으면 모든 도구가 전체 기간을 다시 보내므로 실패로 멈춘다
+  if (!Array.isArray(sources)) throw new Error('Unexpected server response. Nothing was uploaded; please try again later.');
+  return Object.fromEntries(sources
+    .filter((item) => typeof item?.source === 'string' && typeof item.lastSyncDate === 'string')
+    .map((item) => [item.source, item.lastSyncDate]));
+}
+
+/**
  * 토큰 레코드와 실행시간을 서버에 업로드한다 (POST /api/sync).
  * 토큰은 첫 요청에 모두 싣고, 실행시간은 10,000개씩 나눠 남은 묶음을 records: []와 함께 보낸다.
- * 실행시간이 없으면 runtimes 칸을 빼 지금과 같은 {deviceId, records}를 보낸다.
+ * 실행시간이 없으면 runtimes 칸을, sources가 비었으면 sources 칸을 뺀다.
  * @param {string} apiBase  API 서버 base URL
  * @param {string} token    Bearer JWT
  * @param {string} deviceId 기기 식별 UUID
  * @param {Array<{date:string, model:string, inputTok:number, outputTok:number, cacheReadTok:number, cacheCreateTok:number}>} records 날짜·모델별 집계 레코드
  * @param {Array<{date:string, source:string, model:string, runtimeMs:number}>} [runtimes] 날짜·도구·모델별 실행시간
+ * @param {Array<{source:string, lastSyncDate:string}>} [sources] 원장에 남길 도구별 날짜. 마지막 요청에만 싣는다
  * @param {{fetchImpl?: Function, onNotice?: (msg: string) => void}} [deps]
  * @returns {Promise<{runtimesOk: boolean, rejected: number, failure: string|null}>}
  *   runtimesOk는 실행시간을 모두 보냈고 응답마다 결과가 있을 때 true, failure는 후속 요청 실패 사유
  * @throws {Error} 첫 요청이 2xx가 아니면 mapServerError 메시지로 throw
  */
-export async function syncRecords(apiBase, token, deviceId, records, runtimes = [], { fetchImpl, onNotice = printWarning } = {}) {
-  let noticed = false; // 묶음이 여러 개여도 지원 종료 안내는 1줄
+export async function syncRecords(apiBase, token, deviceId, records, runtimes = [], sources = [], { fetchImpl, onNotice = printWarning } = {}) {
   const post = (body) => apiFetch(`${apiBase}/api/sync`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
     body: JSON.stringify(body),
-  }, { fetchImpl, onNotice: (msg) => { if (!noticed) onNotice(msg); noticed = true; } });
+  }, { fetchImpl, onNotice });
+  // 중간 요청이 실패하면 마지막 요청을 보내지 않아 원장이 전진하지 않는다
+  const withSources = (body, last) => (last && sources.length ? { ...body, sources } : body);
 
   // 첫 요청: 토큰 전부와 첫 실행시간 묶음. 실패하면 지금처럼 throw
   const first = runtimes.slice(0, MAX_RUNTIMES_PER_REQUEST);
-  const res = await post(first.length ? { deviceId, records, runtimes: first } : { deviceId, records });
+  const onlyOne = runtimes.length <= MAX_RUNTIMES_PER_REQUEST;
+  const res = await post(withSources(first.length ? { deviceId, records, runtimes: first } : { deviceId, records }, onlyOne));
   if (!res.ok) throw new Error(mapServerError(res.status, await res.text()));
   if (!first.length) return { runtimesOk: true, rejected: 0, failure: null };
 
@@ -115,7 +145,8 @@ export async function syncRecords(apiBase, token, deviceId, records, runtimes = 
   // 후속 요청: 남은 실행시간만. 결과가 없거나 실패하면 멈추고 미완료로 돌려준다
   for (let i = MAX_RUNTIMES_PER_REQUEST; result && i < runtimes.length; i += MAX_RUNTIMES_PER_REQUEST) {
     try {
-      const next = await post({ deviceId, records: [], runtimes: runtimes.slice(i, i + MAX_RUNTIMES_PER_REQUEST) });
+      const last = i + MAX_RUNTIMES_PER_REQUEST >= runtimes.length;
+      const next = await post(withSources({ deviceId, records: [], runtimes: runtimes.slice(i, i + MAX_RUNTIMES_PER_REQUEST) }, last));
       if (!next.ok) return { runtimesOk: false, rejected, failure: mapServerError(next.status, await next.text()) };
       result = await runtimeResult(next);
     } catch (err) {

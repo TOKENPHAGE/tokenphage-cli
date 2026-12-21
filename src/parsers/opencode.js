@@ -88,14 +88,17 @@ async function queryOpencodeRows(dbPath, onDatabase = null) {
   try {
     const { default: Database } = await import('better-sqlite3');
     db = new Database(dbPath, { readonly: true, fileMustExist: true });
-    onDatabase?.(db); // 실행시간 수집도 같은 연결로 읽는다(수집기는 예외를 던지지 않는다)
     // 기록이 아직 없는 빈 DB는 정상 상태다. 반대로 다른 테이블은 있는데 message/part만
     // 없다면 OpenCode 스키마가 바뀐 것이므로 집계가 0으로 새지 않게 알린다.
+    let rows = [];
     if (!hasUsageTables(db)) {
       if (hasAnyTable(db)) console.warn(`Skipping OpenCode usage: ${dbPath} has no message/part table (schema changed?)`);
-      return [];
+    } else {
+      rows = db.prepare(USAGE_QUERY).all();
     }
-    return db.prepare(USAGE_QUERY).all();
+    // 실행시간도 같은 연결로 읽는다(수집기는 예외를 던지지 않는다). 토큰 조회가 실패하면 부르지 않아 읽기 실패로 남는다
+    onDatabase?.(db);
+    return rows;
   } catch (err) {
     // 파일이 사라졌으면 집계할 기록이 없을 뿐이라 알릴 것이 없다.
     // 파일이 남아 있는데 실패했다면 손상·권한 문제로 사용량이 누락되는 중이다.
