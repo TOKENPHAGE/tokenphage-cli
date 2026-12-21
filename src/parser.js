@@ -79,8 +79,15 @@ async function discoverLogPaths() {
     }
   }
 
-  const agyHome = (process.env.TOKENPHAGE_AGY_HOME || join(homedir(), '.gemini', 'antigravity-cli')).replaceAll('\\', '/');
-  const agyFiles = await globSorted(`${agyHome}/conversations/*.db`);
+  // agy CLI와 데스크톱 앱은 데이터 폴더가 따로라 둘 다 읽는다. 없는 폴더는 glob이 빈 목록을 돌려준다
+  const agyDirs = [
+    process.env.TOKENPHAGE_AGY_HOME || join(homedir(), '.gemini', 'antigravity-cli'),
+    join(homedir(), '.gemini', 'antigravity'),
+  ];
+  const agyFiles = [];
+  for (const dir of agyDirs) {
+    agyFiles.push(...await globSorted(`${dir.replaceAll('\\', '/')}/conversations/*.db`));
+  }
 
   return { claudeFiles, codexFiles, opencodeDatabase, opencodeFiles, agyFiles };
 }
