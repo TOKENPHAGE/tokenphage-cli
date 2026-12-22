@@ -1,6 +1,6 @@
 {
   "name": "tokenphage",
-  "version": "2026.12.3",
+  "version": "2026.12.4",
   "description": "AI 토큰 사용량·실행시간 GitHub README 뱃지",
   "author": "kobenlys <kobenlys@gmail.com>",
   "license": "MIT",
