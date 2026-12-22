@@ -87,6 +87,8 @@ export function normalizeConfig(raw, today) {
   dropIf('hookInstalledAt', isIsoDate);
   dropIf('hookInstalled', (v) => typeof v === 'boolean');
   dropIf('claudePaths', isStringArray);
+  dropIf('autoUpdate', (v) => v === 'on' || v === 'off');    // 없으면 켜짐
+  dropIf('updateNodeMismatch', (v) => [v?.version, v?.required, v?.actual].every((x) => typeof x === 'string')); // 대시보드가 그대로 출력한다
   dropIf('hookMeta', (v) => v != null && typeof v === 'object' && !Array.isArray(v));
 
   out.configVersion = CURRENT_CONFIG_VERSION;

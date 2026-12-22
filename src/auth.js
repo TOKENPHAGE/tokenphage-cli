@@ -86,6 +86,22 @@ export function clearSyncState({ readConfig = loadConfig, writeConfig = saveConf
   writeConfig(rest);
 }
 
+/**
+ * 자동 업데이트 켜기/끄기를 저장한다. 다른 설정은 보존한다.
+ * 읽기에 실패한 config는 빈 객체로 온다. 그대로 저장하면 토큰과 deviceId가 지워지므로 저장하지 않는다.
+ * @param {'on'|'off'} value 저장할 값
+ * @param {object} [deps]
+ * @param {Function} [deps.readConfig] config 읽기
+ * @param {Function} [deps.writeConfig] config 저장
+ * @returns {boolean} 저장했으면 true
+ */
+export function setAutoUpdate(value, { readConfig = loadConfig, writeConfig = saveConfig } = {}) {
+  const cfg = readConfig();
+  if (!cfg.token) return false;
+  writeConfig({ ...cfg, autoUpdate: value });
+  return true;
+}
+
 // Gist 소유권 검증용 파일명 — 사용자가 이 이름으로 Gist를 만들어야 한다.
 export const VERIFICATION_FILE = 'tokenphage.txt';
 
