@@ -33,6 +33,7 @@ import { reconcileHookRegistration } from '../src/hook-reconcile.js';
 //                  21. reconcile_판정불가_재등록안하고true반환
 //                  22. reconcile_재등록실패_에러안내후true반환
 //  [배선 가드]     23. index_reconcile를대화형진입에서만호출한다
+//                  24. index_reset은서버삭제부터재sync까지한잠금안에서한다
 
 const TASK_LABEL = 'dev.tokenphage.sync';
 const WIN_TASK = 'tokenphage-sync';
@@ -317,4 +318,15 @@ test('index.js — reconcile을 대화형 진입에서만 호출한다', () => {
   // When / Then: runSync 안에는 호출이 없어야 한다
   assert.doesNotMatch(runSyncBody, /reconcileHookRegistration/);
   assert.match(src, /reconcileHookRegistration\(\)/); // 대화형 진입부에는 있어야 한다
+});
+
+test('index.js — reset은 서버 삭제부터 재-sync까지 한 잠금 안에서 한다', () => {
+  // Given: 삭제만 잠금 밖에 있으면, 이미 돌던 sync가 오늘 기록만 다시 올린 뒤 재-sync도 오늘만 보내 과거 기록이 사라진다
+  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  const body = src.slice(src.indexOf('async function runAdvanced('), src.indexOf('// ========================================== START - CLI'));
+
+  // When / Then
+  const order = ['runExclusive(', 'resetData(', 'clearSyncState(', 'runSync('].map((call) => body.indexOf(call));
+  assert.ok(order.every((at) => at > 0), String(order));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
 });

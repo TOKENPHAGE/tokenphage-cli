@@ -17,6 +17,7 @@ import { claudeDirCandidates } from './parser.js';
 import { checkClaudeRetention, applyRetentionSetting, DEFAULT_CLEANUP_DAYS } from './lib/retention.js';
 import { checkLatestVersion, getUpdateInfo } from './lib/update-check.js';
 import { runUpdate } from './lib/updater.js';
+import { withRunLock } from './lib/run-lock.js';
 import { confirm } from '@inquirer/prompts';
 import chalk from 'chalk';
 import { createRequire } from 'node:module';
@@ -126,11 +127,19 @@ async function promptRetentionSetup() {
   }
 }
 
-/** sync 명령 본체: 인증·기기 ID를 확인하고 sync 흐름(sync-flow.js)을 실행한다. */
-async function runSync() {
+/** 다른 sync·업데이트와 겹치지 않게 실행한다. */
+function runExclusive(fn) {
+  return withRunLock(fn, { onWait: () => console.log('Waiting for another tokenphage sync or update to finish...') });
+}
+
+/**
+ * sync 명령 본체: 인증·기기 ID를 확인하고 sync 흐름(sync-flow.js)을 실행한다.
+ * @param {Function} [exclusive] 겹치지 않게 실행하는 함수. 이미 잠금 안이면 그대로 실행하는 함수를 넘긴다
+ */
+async function runSync(exclusive = runExclusive) {
   const token = requireToken();
   const deviceId = getOrCreateDeviceId();
-  await runSyncFlow({ apiBase: API_BASE, token, deviceId, parseLogs });
+  await exclusive(() => runSyncFlow({ apiBase: API_BASE, token, deviceId, parseLogs }));
 }
 
 /**
@@ -155,26 +164,31 @@ async function runAdvanced(apiBase, cfg) {
     await pauseForEnter();
     return;
   }
+  // 삭제부터 재-sync까지 한 잠금으로 묶는다. 이미 돌던 sync가 삭제 뒤에 오늘 기록만 올리면 재-sync도 오늘만 보내 과거 기록이 사라진다.
+  await runExclusive(() => resetAndResync(apiBase, token));
+  await pauseForEnter();
+}
+
+/** 서버 데이터를 지우고 처음부터 다시 sync한다. runExclusive 안에서 부른다. */
+async function resetAndResync(apiBase, token) {
   // 1단계: 서버 데이터 삭제. 실패(쿨다운 429 등) 시 삭제된 데이터가 없으므로 그대로 종료.
   try {
     console.log('  Resetting server data...');
     await resetData(apiBase, token);
   } catch (err) {
     showError('Reset failed', err.message, 'No data was deleted. Please try again later.');
-    await pauseForEnter();
     return;
   }
   // 2단계: 로컬 lastSyncDate(표시용)·lastSyncVersion 제거 후 재-sync. 서버 reset이 도구별 원장도 지워 전체 기간을 다시 보낸다. 재-sync가 실패해도 서버 삭제는 이미 완료됐음을 명확히 안내.
   clearSyncState();
   console.log(accent('  [OK] Server data reset.') + ' Re-syncing from scratch...');
   try {
-    await runSync();
+    await runSync((fn) => fn());
     console.log(accent('  [OK] Reset complete — your data was rebuilt from scratch.'));
   } catch (err) {
     showError('Re-sync failed', err.message,
       'Your server data was reset. Run `tokenphage sync` to rebuild your badge.');
   }
-  await pauseForEnter();
 }
 
 // ========================================== START - CLI =========================================
@@ -238,7 +252,7 @@ program.action(async () => {
         // 업데이트 성공 시 현재 프로세스는 여전히 구버전 코드 → 재실행 안내 후 종료.
         const { hasUpdate } = getUpdateInfo(version, latest);
         if (hasUpdate) {
-          const result = await runUpdate(latest);
+          const result = await runExclusive(() => runUpdate(latest));
           await pauseForEnter();
           if (result.updated) process.exit(0);
         }
