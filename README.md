@@ -72,7 +72,23 @@ npm install -g tokenphage@latest
 
 ### ⬆️ 업데이트
 
-대시보드를 열면 새 버전이 있는지 확인합니다. 새 버전이 확인되면 대시보드 맨 위에 안내 배너가 뜨고, 메뉴에 **⬆ Update to …** 항목이 추가됩니다. 이 항목을 고르면 최신 버전이 자동으로 설치됩니다. 전역 설치가 아니거나, `sudo`로 설치해 전역 설치 폴더에 쓸 권한이 없으면(macOS·Linux) 그대로 실행할 명령을 안내합니다.
+**매일 00:00에 자동으로 업데이트**합니다. npm의 최신 버전이 지금 버전과 다르면 설치하므로, 문제가 있는 버전을 되돌렸을 때는 이전 버전으로 내려갑니다. 설치에 실패하면 지금 버전을 그대로 쓰고 다음 날 다시 시도합니다.
+
+로그인한 뒤 대시보드를 처음 열 때 00:00 예약이 등록됩니다. 04:00 자동 동기화와는 따로 동작하며, 자동 동기화를 켜지 않아도 됩니다. 00:00에 컴퓨터가 자고 있었다면 깨어난 뒤 실행됩니다(macOS·Windows). macOS와 Linux는 00:00에 전원이 꺼져 있었다면 그날은 건너뜁니다.
+
+- 끄기: 대시보드 → **Advanced settings → Turn off auto-update**
+- 다시 켜기: 대시보드 → **Advanced settings → Turn on auto-update**
+
+아래 경우에는 자동으로 설치하지 않습니다.
+
+- 전역 설치가 아닌 경우
+- `sudo`로 설치해 전역 설치 폴더에 쓸 권한이 없는 경우(macOS·Linux)
+- 프리릴리스 버전(버전에 `-`가 들어 있음)을 쓰는 경우
+- 새 버전이 지금 쓰는 Node.js 버전을 지원하지 않는 경우. 대시보드에 필요한 Node.js 버전이 표시됩니다
+
+실행 기록은 `~/.tokenphage/logs/update.log`에서 볼 수 있습니다. CLI를 삭제할 때는 먼저 자동 업데이트를 꺼야 예약도 지워집니다.
+
+자동으로 설치되지 않았다면 직접 업데이트할 수 있습니다. 대시보드를 열었을 때 새 버전이 확인되면 맨 위에 안내 배너가 뜨고, 메뉴에 **⬆ Update to …** 항목이 추가됩니다. 이 항목을 고르면 최신 버전이 설치됩니다. 전역 설치가 아니거나, `sudo`로 설치해 전역 설치 폴더에 쓸 권한이 없으면(macOS·Linux) 그대로 실행할 명령을 안내합니다.
 
 직접 올리고 싶다면 언제든 아래 명령을 실행하면 됩니다.
 
@@ -82,7 +98,7 @@ npm install -g tokenphage@latest
 
 `sudo`로 설치했다면 `sudo npm install -g tokenphage@latest`로 실행하세요.
 
-> 업데이트 알림을 끄려면 `TOKENPHAGE_NO_UPDATE_NOTIFIER=1` 환경 변수를 설정하세요.
+> 업데이트 알림을 끄려면 `TOKENPHAGE_NO_UPDATE_NOTIFIER=1` 환경 변수를 설정하세요. 이미 등록된 00:00 예약에는 셸 설정 파일의 환경 변수가 전달되지 않으니(macOS·Linux), 자동 업데이트를 끄려면 **Advanced settings → Turn off auto-update**를 사용하세요.
 
 ## 🚀 빠른 시작
 
@@ -111,23 +127,27 @@ tokenphage install-hook          # 매일 04:00 자동 동기화 켜기
   Authenticated as @your-id
   Last sync: 2026-06-22
   Auto-sync enabled (daily 04:00)
+  Auto-update on (daily 00:00)
 
   ❯ Sync now              ← 지금 동기화
     Disable auto-sync     ← (또는) Enable auto-sync
     Advanced settings
     Exit
 ```
-- **⬆ Update to …** — 새 버전이 있을 때만 맨 위에 나타나며, 고르면 최신 버전으로 자동 업데이트
+- **⬆ Update to …** — 새 버전이 있을 때만 맨 위에 나타나며, 고르면 최신 버전으로 업데이트
 - **Sync now** — 지금 바로 동기화
 - **Enable / Disable auto-sync** — 자동 동기화 켜기/끄기 (현재 상태에 맞춰 표시)
-- **Advanced settings** — 데이터 초기화 등
+- **Advanced settings** — 자동 업데이트 켜기/끄기, 데이터 초기화
 - **Exit** — 종료
 
 ### Advanced settings
 ```
-  ❯ Reset all data    ← 데이터 전체 초기화
+  ❯ Turn off auto-update    ← (또는) Turn on auto-update
+    Reset all data          ← 데이터 전체 초기화
     Back
 ```
+**Turn off / Turn on auto-update**는 매일 00:00 자동 업데이트를 끄고 켭니다. 고르면 바로 저장되고 예약도 함께 지워지거나 등록됩니다.
+
 **Reset all data**는 서버에 쌓인 토큰 데이터를 모두 지우고 처음부터 다시 동기화합니다. 되돌릴 수 없어서, 확인을 위해 **본인 GitHub 아이디를 직접 입력**해야 진행됩니다. (로컬 기록은 건드리지 않으며, 24시간에 한 번만 가능)
 
 ---
@@ -177,9 +197,20 @@ tokenphage install-hook          # 매일 04:00 자동 동기화 켜기
 
 ## ⚙️ config.json 설정
 
-로그인 정보와 설정은 `~/.tokenphage/config.json`에 저장됩니다. 여기에는 로그인 토큰(JWT), **기기 식별자(deviceId)**, 마지막 동기화 날짜, 자동 동기화 설정이 들어 있습니다.
+로그인 정보와 설정은 `~/.tokenphage/config.json`에 저장됩니다. 여기에는 로그인 토큰(JWT), **기기 식별자(deviceId)**, 마지막 동기화 날짜, 자동 동기화 설정, 자동 업데이트 설정이 들어 있습니다.
 
 > ⚠️ **이 폴더나 `config.json`을 임의로 지우지 마세요.** `deviceId`가 사라지면 아래처럼 토큰 집계에 노이즈가 생길 수 있습니다.
+
+### 🔄 자동 업데이트 (`autoUpdate`)
+
+```json
+{ "autoUpdate": "off" }
+```
+
+- `"on"` — 매일 00:00에 최신 버전을 자동으로 설치합니다. 값이 없을 때도 같습니다(기본값).
+- `"off"` — 자동으로 설치하지 않습니다.
+
+`"off"`가 아닌 값은 모두 켜짐으로 동작합니다. `false`나 `"OFF"`로 적으면 꺼지지 않으니 따옴표를 포함한 소문자 `"off"`로 적으세요. 파일을 직접 고치기보다 **Advanced settings** 메뉴에서 바꾸는 것을 권장합니다.
 
 ### 🗑️ 만약 지워졌다면 (노이즈가 생기는 이유)
 
