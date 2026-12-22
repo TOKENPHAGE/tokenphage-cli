@@ -6,7 +6,7 @@
  */
 import { Command } from 'commander';
 import { parseLogs } from './parser.js';
-import { loadConfig, loadToken, saveToken, getOrCreateDeviceId, gistLogin, setHookInstalled, clearSyncState } from './auth.js';
+import { loadConfig, loadToken, saveToken, getOrCreateDeviceId, gistLogin, setHookInstalled, clearSyncState, setAutoUpdate } from './auth.js';
 import { resetData } from './sync.js';
 import { runSyncFlow } from './sync-flow.js';
 import { installHook, uninstallHook } from './scheduler.js';
@@ -18,7 +18,7 @@ import { checkClaudeRetention, applyRetentionSetting, DEFAULT_CLEANUP_DAYS } fro
 import { checkLatestVersion, getUpdateInfo } from './lib/update-check.js';
 import { runUpdate } from './lib/updater.js';
 import { withRunLock } from './lib/run-lock.js';
-import { runAutoUpdate } from './auto-update.js';
+import { reconcileUpdateSchedule, runAutoUpdate } from './auto-update.js';
 import { confirm } from '@inquirer/prompts';
 import chalk from 'chalk';
 import { createRequire } from 'node:module';
@@ -144,13 +144,24 @@ async function runSync(exclusive = runExclusive) {
 }
 
 /**
- * 고급 메뉴 본체: 현재는 'reset'(전체 초기화)만 처리한다.
- * 확인 → 서버 데이터 삭제 → 로컬 워터마크 제거 → 전체 재-sync 순으로 진행하며, 각 단계 실패를 명확히 안내한다.
+ * 고급 메뉴 본체: 자동 업데이트 켜기/끄기와 'reset'(전체 초기화)을 처리한다.
+ * 켜기/끄기는 저장하고 00:00 예약에 반영한 뒤 바뀐 상태로 메뉴를 다시 보여준다.
+ * reset은 확인 → 서버 데이터 삭제 → 로컬 워터마크 제거 → 전체 재-sync 순으로 진행하며, 각 단계 실패를 명확히 안내한다.
  * @param {string} apiBase API 서버 base URL
  * @param {object} cfg 현재 설정(JWT 포함)
  */
 async function runAdvanced(apiBase, cfg) {
-  const sub = await promptAdvanced();
+  let sub = await promptAdvanced(cfg);
+  while (sub === 'auto-update-on' || sub === 'auto-update-off') {
+    if (!setAutoUpdate(sub === 'auto-update-on' ? 'on' : 'off')) {
+      showError('Setting not saved', 'Could not read ~/.tokenphage/config.json.',
+        'Check that the file exists and is readable, then try again.');
+      await pauseForEnter();
+      return;
+    }
+    await reconcileUpdateSchedule();
+    sub = await promptAdvanced(loadConfig());
+  }
   if (sub !== 'reset') return; // 'back' → 메시지 없이 즉시 대시보드 복귀
   const confirmed = await confirmReset(cfg); // Ctrl+C는 ExitPromptError로 바깥 핸들러가 종료 처리
   if (!confirmed) {
@@ -240,15 +251,19 @@ program.action(async () => {
     const latest = await checkLatestVersion();
     // 대시보드 진입 전 1회: 설정만 켜져 있고 OS 스케줄러에서 사라졌으면 여기서 되살린다.
     const hookUnverified = await reconcileHookRegistration();
+    let updateSchedule = await reconcileUpdateSchedule();
     // 대시보드 루프: 액션 수행 후 메인으로 복귀, Exit/Esc 에서만 종료
     while (true) {
       const cfg = loadConfig();
-      const action = await promptDashboard(cfg, latest, hookUnverified);
+      const action = await promptDashboard(cfg, latest, hookUnverified, updateSchedule);
       if (action === 'exit') break;
       if (action === 'sync') await runSync();
       else if (action === 'install-hook') await runInstallHook();
       else if (action === 'uninstall-hook') await runUninstallHook();
-      else if (action === 'advanced') await runAdvanced(API_BASE, cfg);
+      else if (action === 'advanced') {
+        await runAdvanced(API_BASE, cfg);
+        updateSchedule = await reconcileUpdateSchedule(); // 켜기/끄기 결과를 상태 줄에 반영한다
+      }
       else if (action === 'update') {
         // 업데이트 성공 시 현재 프로세스는 여전히 구버전 코드 → 재실행 안내 후 종료.
         const { hasUpdate } = getUpdateInfo(version, latest);
