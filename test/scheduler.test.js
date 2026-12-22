@@ -1,6 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSyncPs1, buildTaskXml, buildCronBlock, removeCronBlock, upsertCronContent, classifyLaunchctlProbe, CRON_BEGIN, CRON_END } from '../src/scheduler.js';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import {
+  buildSyncShellScript, buildPlist, buildSyncPs1, buildTaskXml, buildCronBlock, removeCronBlock, upsertCronContent,
+  classifyLaunchctlProbe, probeHookRegistration, UPDATE_JOB,
+} from '../src/scheduler.js';
+
+// 이미 등록된 사용자 crontab에 들어 있는 문자열이다. 바뀌면 옛 블록을 찾지 못해 두 번 실행된다.
+const CRON_BEGIN = '# BEGIN dev.tokenphage.sync (managed by tokenphage-cli — do not edit)';
+const CRON_END = '# END dev.tokenphage.sync';
 
 // 순수 빌더만 검증한다 — schtasks/launchctl 호출이나 파일 쓰기가 없어 OS 무관하게 돈다.
 
@@ -235,6 +246,79 @@ test('classifyLaunchctlProbe — 113만 확정 미등록이고 나머지는 판�
   // launchctl 자체가 없거나 timeout(SIGTERM → status null)이면 판정할 수 없다.
   assert.equal(classifyLaunchctlProbe({ code: 'ENOENT' }), 'unknown');
   assert.equal(classifyLaunchctlProbe({ status: null, signal: 'SIGTERM' }), 'unknown');
+});
+
+// ─── 자동 업데이트 예약 (UPDATE_JOB) ─────────────────────────────────────────
+// 테스트 목록:
+//  1. updateJob_세OS모두_00시00분에auto_update실행 (성공)
+//     updateJob_대시보드를연node를먼저사용         (경계: fnm 등은 예약의 PATH에 없고, 다른 node로 돌면 지원 여부를 잘못 판단한다)
+//  2. updateJob_crontab_sync블록과따로설치제거     (경계: 한쪽을 꺼도 다른 쪽은 남는다)
+//  3. updateJob_조회_sync와다른이름으로찾음        (경계)
+
+test('updateJob_세OS모두_00시00분에auto_update실행', () => {
+  // Act
+  const plist = buildPlist('/h/.tokenphage/run-update.sh', '/h/.tokenphage/logs/update.log', UPDATE_JOB);
+  const xml = buildTaskXml('C:\\h\\run-update.ps1', new Date('2030-07-15T09:00:00'), UPDATE_JOB);
+  const cron = buildCronBlock('/h/.tokenphage/run-update.sh', '/l.log', UPDATE_JOB);
+
+  // Assert: 시각
+  assert.match(plist, /<key>Hour<\/key><integer>0<\/integer>\s*<key>Minute<\/key><integer>0<\/integer>/);
+  assert.match(plist, /<string>dev\.tokenphage\.update<\/string>/);
+  assert.match(xml, /<StartBoundary>2030-07-15T00:00:00<\/StartBoundary>/);
+  assert.match(cron, /^0 0 \* \* \* \/bin\/sh /m);
+
+  // Assert: Windows가 설치 도중 강제로 끝내면 설치본이 사라진다
+  assert.match(xml, /<ExecutionTimeLimit>PT1H<\/ExecutionTimeLimit>/);
+  assert.match(buildTaskXml('C:\\h\\run-sync.ps1'), /<ExecutionTimeLimit>PT10M<\/ExecutionTimeLimit>/);
+
+  // Assert: 실행할 명령
+  assert.match(buildSyncShellScript('/s/index.js', UPDATE_JOB), /^exec "\$NODE" "\$SCRIPT" auto-update$/m);
+  assert.match(buildSyncPs1(SCRIPT, LOG, UPDATE_JOB), /& \$node \$SCRIPT auto-update \*>> \$LOG/);
+});
+
+test('updateJob_대시보드를연node를먼저사용', { skip: process.platform === 'win32' ? 'sh가 없다' : false }, (t) => {
+  // Arrange: 받은 인자를 출력하는 가짜 node. 작은따옴표와 공백이 든 폴더에 있다
+  const base = mkdtempSync(join(tmpdir(), "tp-it's node "));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const node = join(base, 'node');
+  writeFileSync(node, '#!/bin/sh\necho "mine $*"\n', { mode: 0o755 });
+  const run = (script) => execFileSync('/bin/sh', ['-c', script], { encoding: 'utf8', env: { HOME: base, PATH: '' } });
+
+  // Act / Assert
+  assert.equal(run(buildSyncShellScript('/s/index.js', UPDATE_JOB, node)).trim(), 'mine /s/index.js auto-update');
+  assert.ok(buildSyncPs1(SCRIPT, LOG, UPDATE_JOB, 'C:\\n\\node.exe').includes("if (Test-Path -LiteralPath 'C:\\n\\node.exe') { return 'C:\\n\\node.exe' }"));
+
+  // Assert: 04:00 sync는 전과 같은 순서로 node를 찾는다
+  assert.ok(!buildSyncShellScript('/s/index.js').includes(process.execPath));
+  assert.ok(!buildSyncPs1(SCRIPT, LOG).includes(process.execPath));
+});
+
+test('updateJob_crontab_sync블록과따로설치제거', () => {
+  // Arrange: 자동 sync만 켠 crontab
+  const syncOnly = upsertCronContent('', buildCronBlock('/run-sync.sh', '/l.log'));
+
+  // Act
+  const both = upsertCronContent(syncOnly, buildCronBlock('/run-update.sh', '/l.log', UPDATE_JOB), UPDATE_JOB);
+  const syncRemoved = removeCronBlock(both);
+  const updateRemoved = removeCronBlock(both, UPDATE_JOB);
+
+  // Assert
+  assert.ok(both.includes('/run-sync.sh') && both.includes('/run-update.sh'), both);
+  assert.ok(!syncRemoved.includes('/run-sync.sh') && syncRemoved.includes('/run-update.sh'), syncRemoved);
+  assert.equal(updateRemoved.trim(), syncOnly.trim());
+});
+
+test('updateJob_조회_sync와다른이름으로찾음', () => {
+  // Arrange: 자동 sync만 등록된 crontab
+  const seen = [];
+  const run = (file, args) => { seen.push(args.join(' ')); return `${CRON_BEGIN}\n${CRON_END}\n`; };
+
+  // Act / Assert
+  assert.equal(probeHookRegistration({ platform: 'linux', run, job: UPDATE_JOB }), 'missing');
+  probeHookRegistration({ platform: 'darwin', run, job: UPDATE_JOB });
+  probeHookRegistration({ platform: 'win32', run, job: UPDATE_JOB });
+  assert.match(seen[1], /\/dev\.tokenphage\.update$/);
+  assert.equal(seen[2], '/Query /TN tokenphage-update');
 });
 
 // ─── export 가드 ─────────────────────────────────────────────────────────────
