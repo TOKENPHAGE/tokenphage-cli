@@ -253,6 +253,7 @@ program.action(async () => {
         const { hasUpdate } = getUpdateInfo(version, latest);
         if (hasUpdate) {
           const result = await runExclusive(() => runUpdate(latest));
+          if (result.updated) console.log(accent('  Restart tokenphage to use the new version.'));
           await pauseForEnter();
           if (result.updated) process.exit(0);
         }

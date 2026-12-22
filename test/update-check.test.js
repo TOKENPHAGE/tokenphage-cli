@@ -13,8 +13,9 @@ import { getUpdateInfo, checkLatestVersion } from '../src/lib/update-check.js';
 // 6. checkLatestVersion_옵트아웃env_null             (경계: 알림 끔 → 조회 스킵)
 // 7. checkLatestVersion_성공_latest반환              (성공: 정상 매니페스트 파싱)
 // 8. checkLatestVersion_404_null                    (실패: 미배포/오타 → null)
-// 9. checkLatestVersion_version비문자열_null         (실패: 에러객체 등 → typeof 가드)
+// 9. checkLatestVersion_version비문자열_null         (실패: 에러객체 등 → 버전 형식 확인)
 // 10. checkLatestVersion_fetch거부_null              (실패: 네트워크 단절/타임아웃 → catch)
+// 11. checkLatestVersion_버전형식아님_null           (실패: npm 인자로 넘어가는 값이라 형식을 확인)
 
 test('getUpdateInfo_최신이다름_hasUpdate참', () => {
   // Given / When: 조회된 latest가 현재와 다름
@@ -46,7 +47,7 @@ test('getUpdateInfo_베타패치최신_hasUpdate참', () => {
 });
 
 test('getUpdateInfo_설치본이최신보다앞섬_hasUpdate참', () => {
-  // Given / When / Then: 설치본이 latest보다 앞서도 불일치면 알림(의도된 동작 — update는 항상 @latest 설치)
+  // Given / When / Then: 설치본이 latest보다 앞서도 불일치면 업데이트 대상(의도된 동작 — latest를 되돌리면 사용자도 따라 내려간다)
   assert.equal(getUpdateInfo('2026.7.2-BETA', '2026.7.1-BETA').hasUpdate, true);
 });
 
@@ -114,7 +115,7 @@ test('checkLatestVersion_version비문자열_null', async () => {
     () => checkLatestVersion(),
   );
 
-  // Then: typeof 가드로 null
+  // Then: 버전 형식 확인으로 null
   assert.equal(latest, null);
 });
 
@@ -127,4 +128,18 @@ test('checkLatestVersion_fetch거부_null', async () => {
 
   // Then: catch로 null (throw하지 않음)
   assert.equal(latest, null);
+});
+
+test('checkLatestVersion_버전형식아님_null', async () => {
+  // Given: Windows에서는 이 값이 셸을 거쳐 npm 인자가 된다
+  for (const version of ['', 'latest', '2026.12.4 & calc', '2026.12.4;ls', '2026.12.4\nx']) {
+    // When
+    const latest = await withStubbedFetch(
+      async () => ({ ok: true, json: async () => ({ version }) }),
+      () => checkLatestVersion(),
+    );
+
+    // Then
+    assert.equal(latest, null, JSON.stringify(version));
+  }
 });
