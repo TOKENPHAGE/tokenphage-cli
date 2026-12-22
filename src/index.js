@@ -18,6 +18,7 @@ import { checkClaudeRetention, applyRetentionSetting, DEFAULT_CLEANUP_DAYS } fro
 import { checkLatestVersion, getUpdateInfo } from './lib/update-check.js';
 import { runUpdate } from './lib/updater.js';
 import { withRunLock } from './lib/run-lock.js';
+import { runAutoUpdate } from './auto-update.js';
 import { confirm } from '@inquirer/prompts';
 import chalk from 'chalk';
 import { createRequire } from 'node:module';
@@ -296,6 +297,16 @@ program.command('sync')
   .action(async () => {
     try { await runSync(); }
     catch (err) { showError('Sync failed', err.message); process.exitCode = 1; }
+  });
+
+// auto-update: 매일 00:00 예약이 부르는 명령. 이름은 이미 등록된 예약에 적혀 있어 바꾸면 자동 업데이트가 멈춘다.
+program.command('auto-update', { hidden: true })
+  .description('Install the latest version if auto-update is on (run by the daily 00:00 schedule)')
+  .action(async () => {
+    try {
+      console.log(`[${new Date().toLocaleString('sv')}] auto-update`);
+      await runAutoUpdate({ exclusive: runExclusive });
+    } catch (err) { showError('Auto-update failed', err.message); process.exitCode = 1; }
   });
 
 // install-hook: 매일 04:00 자동 sync 스케줄을 OS별(macOS launchd / Windows Task Scheduler)로 등록한다.
