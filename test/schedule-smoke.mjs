@@ -1,12 +1,13 @@
 /**
- * 전역 설치한 CLI를 실제 OS 스케줄러(launchd·작업 스케줄러·cron)에 등록하고, 한 번 실행한 뒤 지운다. CI의 OS별 작업에서 돈다.
+ * 제품 코드가 실제 OS 스케줄러(launchd·작업 스케줄러·cron)에 등록한 예약이 제시각에 sync와 auto-update를 실행하는지 확인한다.
+ * 04:00·00:00까지 기다릴 수 없어, 등록된 시각을 확인한 뒤 시각만 1분쯤 뒤로 옮기고 스케줄러가 스스로 실행하기를 기다린다.
  *
- * 실제 예약과 전역 설치본을 바꾸므로 GitHub Actions 밖에서는 멈춘다. 이름이 *.test.js가 아니라 npm test에도 들어가지 않는다.
- * 00:00·04:00이 됐을 때 저절로 실행되는지는 확인하지 못한다. OS가 읽은 시각만 조회하고 바로 실행시킨다.
+ * CI의 OS별 작업에서 돈다. 실제 예약과 전역 설치본을 바꾸므로 GitHub Actions 밖에서는 멈춘다.
+ * 이름이 *.test.js가 아니라 npm test에도 들어가지 않는다.
  */
 import assert from 'node:assert/strict';
 import { execFileSync, execSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
@@ -24,12 +25,13 @@ const CLI = join(PKG_DIR, 'src', 'index.js');
 const run = (cmd, args, options) => execFileSync(cmd, args, { encoding: 'utf8', ...options });
 const powershell = (script) => run('powershell', ['-NoProfile', '-Command', script]).trim();
 const launchdTarget = (name) => `gui/${userInfo().uid}/dev.tokenphage.${name}`;
+const logPath = (name) => join(HOME_DIR, 'logs', `${name}.log`);
+const pad = (n) => String(n).padStart(2, '0');
 
 /** 예약 실행이 남긴 로그를 읽는다. Windows PowerShell 5.1은 UTF-16LE로 쓴다. */
 function readLog(name) {
-  const path = join(HOME_DIR, 'logs', `${name}.log`);
-  if (!existsSync(path)) return '';
-  const bytes = readFileSync(path);
+  if (!existsSync(logPath(name))) return '';
+  const bytes = readFileSync(logPath(name));
   return bytes.toString(bytes[0] === 0xFF && bytes[1] === 0xFE ? 'utf16le' : 'utf8');
 }
 
@@ -57,18 +59,7 @@ function scheduledTime(name) {
   const [minute, hour] = isMac
     ? ['Minute', 'Hour'].map((key) => text.match(new RegExp(`"${key}" => (\\d+)`))?.[1])
     : text.match(new RegExp(`^(\\d+) (\\d+) \\* \\* \\* .*run-${name}\\.sh`, 'm'))?.slice(1) ?? [];
-  return `${hour?.padStart(2, '0')}:${minute?.padStart(2, '0')}`;
-}
-
-/** 등록된 예약을 OS 스케줄러가 바로 실행하게 한다. */
-function trigger(name) {
-  if (isMac) return run('launchctl', ['kickstart', launchdTarget(name)]);
-  if (isWin) return run('schtasks', ['/Run', '/TN', `tokenphage-${name}`]);
-  // cron에는 바로 실행하는 명령이 없다. 시각만 매분으로 바꾸고 기다린다
-  const before = run('crontab', ['-l']);
-  const after = before.replace(new RegExp(`^\\d+ \\d+ (?=\\* \\* \\* .*run-${name}\\.sh)`, 'm'), '* * ');
-  assert.notEqual(after, before);
-  return run('crontab', ['-'], { input: after });
+  return `${pad(hour)}:${pad(minute)}`;
 }
 
 /**
@@ -87,6 +78,37 @@ async function waitFor(name, what, seconds, check) {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   console.log(`[${name}] ${what} (${Math.round((Date.now() - start) / 1000)}초)`);
+}
+
+/**
+ * 등록된 예약에서 시각만 1분쯤 뒤로 옮긴다. 실행할 명령과 나머지 설정은 제품 코드가 등록한 그대로 둔다.
+ * @param {string} name 예약 이름(sync 또는 update)
+ * @returns {Promise<Date>} 옮긴 시각
+ */
+async function moveToNextMinute(name) {
+  const at = new Date(Date.now() + 75_000); // 분 단위로 자르면 15~75초 뒤다
+  at.setSeconds(0, 0);
+  const [hour, minute] = [at.getHours(), at.getMinutes()];
+
+  if (isMac) {
+    const plist = join(homedir(), 'Library', 'LaunchAgents', `dev.tokenphage.${name}.plist`);
+    run('plutil', ['-replace', 'StartCalendarInterval', '-json', JSON.stringify({ Hour: hour, Minute: minute }), plist]);
+    run('launchctl', ['bootout', launchdTarget(name)]);
+    await waitFor(name, '시각을 바꾸려고 예약 내림', 10, () => describeSchedule(name).startsWith('조회 실패')); // 다 내려가기 전에 돌아온다
+    run('launchctl', ['bootstrap', `gui/${userInfo().uid}`, plist]);
+  } else if (isWin) {
+    const start = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(hour)}:${pad(minute)}:00`;
+    powershell(`$ErrorActionPreference = 'Stop'
+      $xml = (Export-ScheduledTask -TaskName 'tokenphage-${name}') -replace '<StartBoundary>[^<]*<', '<StartBoundary>${start}<'
+      Register-ScheduledTask -TaskName 'tokenphage-${name}' -Xml $xml -Force | Out-Null`);
+  } else {
+    const line = new RegExp(`^\\d+ \\d+ (?=\\* \\* \\* .*run-${name}\\.sh)`, 'm');
+    run('crontab', ['-'], { input: run('crontab', ['-l']).replace(line, `${minute} ${hour} `) });
+  }
+
+  assert.equal(scheduledTime(name), `${pad(hour)}:${pad(minute)}`);
+  console.log(`[${name}] 예약 시각을 ${scheduledTime(name)}으로 옮김`);
+  return at;
 }
 
 /** 설치본의 CLI를 실행하고 종료 코드를 반환한다. 가짜 서버가 이 프로세스에 있어 동기 실행으로 기다리면 응답하지 못한다. */
@@ -157,8 +179,9 @@ assert.equal(scheduledTime('sync'), '04:00');
 assert.equal(uploads.length, 1); // 등록 직후의 첫 sync
 
 pointSyncTo(api);
-trigger('sync');
-await waitFor('sync', '예약이 실행돼 가짜 서버에 전송', 120, () => uploads.length > 1 && readLog('sync').includes('Done!'));
+const syncAt = await moveToNextMinute('sync');
+await waitFor('sync', '제시각에 실행돼 가짜 서버에 전송', 180, () => uploads.length > 1 && readLog('sync').includes('Done!'));
+assert.ok(statSync(logPath('sync')).mtime >= syncAt, '예약 시각 전에 실행됨');
 assert.equal(uploads[1].records[0].outputTok, 5);
 console.log(`[sync] 예약을 실행한 CLI: ${uploads[1].agent}`);
 
@@ -172,11 +195,12 @@ assert.deepEqual(await reconcileUpdateSchedule(), { state: 'on' });
 assert.equal(probeHookRegistration({ job: UPDATE_JOB }), 'registered');
 assert.equal(scheduledTime('update'), '00:00');
 
-trigger('update');
-await waitFor('update', '예약이 실행돼 npm 최신 버전 설치', 480, () => {
+const updateAt = await moveToNextMinute('update');
+await waitFor('update', '제시각에 실행돼 npm 최신 버전 설치', 480, () => {
   const version = installedVersion();
   return version !== null && version !== OLD_VERSION && readLog('update').includes(`Updated to v${version}`);
 });
+assert.ok(statSync(logPath('update')).mtime >= updateAt, '예약 시각 전에 실행됨');
 console.log(`[update] ${OLD_VERSION} → ${installedVersion()}`);
 
 setAutoUpdate('off');
