@@ -5,6 +5,7 @@ import { selectWithEsc } from './animated-select.js';
 import { input } from '@inquirer/prompts';
 import { createRequire } from 'node:module';
 import { getUpdateInfo, PACKAGE_NAME } from './lib/update-check.js';
+import { isAutoUpdateOn } from './auto-update.js';
 
 // 버전은 package.json 단일 출처에서 읽는다 (index.js와 동일 패턴 — 하드코딩으로 인한 표기 불일치 방지).
 const { version } = createRequire(import.meta.url)('../package.json');
@@ -125,14 +126,41 @@ export async function promptFirstRun() {
   return action;
 }
 
+/** 자동 업데이트 상태 줄. 00:00에 실제로 설치될 때만 초록이다. */
+function autoUpdateStatus({ state, detail }) {
+  const unavailable = (reason) => chalk.yellow('  Auto-update unavailable') + chalk.gray(` (${reason})`);
+  switch (state) {
+    case 'on': return chalk.green('  Auto-update on') + chalk.gray(' (daily 00:00)');
+    case 'off': return chalk.gray('  Auto-update off');
+    case 'not-global': return unavailable('not a global npm install');
+    case 'sudo': return unavailable('no write permission to the global npm folder');
+    case 'prerelease': return unavailable('pre-release version');
+    case 'env': return unavailable('TOKENPHAGE_NO_UPDATE_NOTIFIER or TOKENPHAGE_API is set');
+    case 'no-cron': return chalk.yellow('  Auto-update on') + chalk.gray(' (daily 00:00, but cron does not seem to be running)');
+    case 'failed': return unavailable(`could not schedule it: ${detail}`);
+    default: return chalk.yellow('  Auto-update on') + chalk.gray(' (could not verify the daily 00:00 schedule)');
+  }
+}
+
 /**
  * 인증된 사용자를 위한 대시보드 메뉴.
- * @param {{ token: string, lastSyncDate: string|null, hookInstalled: boolean, hookMeta: object|null }} cfg
+ * @param {object} cfg 현재 설정
+ * @param {string} cfg.token 로그인 토큰. 사용자 이름 표시에 쓴다
+ * @param {string|null} [cfg.lastSyncDate] 마지막 sync 날짜. 없으면 never로 표시
+ * @param {boolean} [cfg.hookInstalled] auto-sync를 켰는지
+ * @param {object|null} [cfg.hookMeta] auto-sync 등록 정보. scheduleSpec을 표시한다
+ * @param {object} [cfg.updateNodeMismatch] Node.js 버전 때문에 실패한 마지막 자동 업데이트
+ * @param {string} cfg.updateNodeMismatch.version 설치하지 못한 버전
+ * @param {string} cfg.updateNodeMismatch.required 그 버전에 필요한 Node.js 버전
+ * @param {string} cfg.updateNodeMismatch.actual 설치를 시도한 Node.js 버전
  * @param {string|null} latest TUI 진입 시 조회한 npm 최신버전(조회 실패/옵트아웃 시 null)
- * @param {boolean} [hookUnverified] OS 스케줄러 등록 여부를 확인할 수 없었으면 true
+ * @param {boolean} hookUnverified OS 스케줄러 등록 여부를 확인할 수 없었으면 true
+ * @param {object} updateSchedule reconcileUpdateSchedule()의 결과
+ * @param {string} updateSchedule.state 00:00 예약 상태. 'on'일 때만 초록으로 표시한다
+ * @param {string} [updateSchedule.detail] 예약 등록에 실패한 이유. state가 'failed'일 때만 있다
  * @returns {'update' | 'sync' | 'install-hook' | 'uninstall-hook' | 'advanced' | 'exit'}
  */
-export async function promptDashboard(cfg, latest, hookUnverified = false) {
+export async function promptDashboard(cfg, latest, hookUnverified, updateSchedule) {
   printWelcome();
 
   // TUI 진입 시 조회한 npm 최신버전과 현재 버전을 비교해, 다를 때만 민트 배너를 출력한다.
@@ -140,7 +168,13 @@ export async function promptDashboard(cfg, latest, hookUnverified = false) {
   if (update.hasUpdate) {
     const bar = accent('  ┃ ');
     console.log(bar + accent(`⬆  Update available  v${update.current} → v${update.latest}`));
-    console.log(bar + chalk.gray(`npm install -g ${PACKAGE_NAME}@latest`));
+    const mismatch = cfg.updateNodeMismatch;
+    if (mismatch?.version === latest) {
+      console.log(bar + chalk.yellow(`Auto-update failed: v${latest} needs Node.js ${mismatch.required}, but it ran on ${mismatch.actual}.`));
+      console.log(bar + chalk.yellow('Update Node.js first.'));
+    } else {
+      console.log(bar + chalk.gray(`npm install -g ${PACKAGE_NAME}@latest`));
+    }
     console.log();
   }
 
@@ -158,6 +192,7 @@ export async function promptDashboard(cfg, latest, hookUnverified = false) {
   console.log(chalk.green('  Authenticated as ') + chalk.bold(`@${username}`));
   console.log(chalk.gray(`  Last sync: ${lastSync}`));
   console.log(hookStatus);
+  console.log(autoUpdateStatus(updateSchedule));
   console.log();
 
   const choices = [
@@ -180,7 +215,7 @@ export async function promptDashboard(cfg, latest, hookUnverified = false) {
     choices.push({ name: 'Enable auto-sync', value: 'install-hook', description: 'Run sync daily at 04:00', flow: true });
   }
 
-  choices.push({ name: 'Advanced settings', value: 'advanced', description: 'Reset data and other options' });
+  choices.push({ name: 'Advanced settings', value: 'advanced', description: 'Auto-update, reset data' });
   choices.push({ name: 'Exit', value: 'exit' });
 
   const action = await selectWithEsc({ message: 'What would you like to do?', choices });
@@ -188,17 +223,21 @@ export async function promptDashboard(cfg, latest, hookUnverified = false) {
 }
 
 /**
- * Advanced settings submenu. Esc exits immediately (selectWithEsc behavior),
- * so a 'Back' choice is provided for safe return to the dashboard.
- * @returns {Promise<'reset' | 'back'>}
+ * 고급 설정 하위 메뉴. Esc는 CLI를 바로 끝내므로(selectWithEsc 동작) 대시보드로 돌아가는 'Back' 항목을 둔다.
+ * @param {object} cfg 현재 설정
+ * @param {'on'|'off'} [cfg.autoUpdate] 자동 업데이트 값. 없으면 켜짐
+ * @returns {Promise<'auto-update-on' | 'auto-update-off' | 'reset' | 'back'>}
  */
-export async function promptAdvanced() {
+export async function promptAdvanced(cfg) {
   printWelcome();
   console.log(chalk.gray('  Advanced settings'));
   console.log();
   return selectWithEsc({
     message: 'Advanced settings',
     choices: [
+      isAutoUpdateOn(cfg)
+        ? { name: 'Turn off auto-update', value: 'auto-update-off', description: 'Currently on — installs the latest version daily at 00:00' }
+        : { name: 'Turn on auto-update', value: 'auto-update-on', description: 'Currently off — you update manually from the dashboard' },
       { name: 'Reset all data', value: 'reset', description: 'Delete ALL server-side token data and re-sync from scratch' },
       { name: 'Back', value: 'back' },
     ],

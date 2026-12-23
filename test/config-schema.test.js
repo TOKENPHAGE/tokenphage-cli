@@ -50,6 +50,10 @@ import {
 // 29. normalizeConfig_불리언false_hookInstalled보존 (경계: false를 없음으로 오취급 금지)
 // 30. normalizeConfig_lastSyncVersion문자열_보존     (성공)
 // 31. normalizeConfig_lastSyncVersion빈값비문자열_제거 (실패 입력·경계: 없는 것으로 처리)
+// 32. normalizeConfig_autoUpdate허용값_보존          (성공: config에 저장된 "on"/"off" 문자열)
+// 33. normalizeConfig_autoUpdate허용외값_제거         (실패 입력: 없는 것으로 보고 켜짐)
+// 34. normalizeConfig_updateNodeMismatch문자열셋_보존 (성공)
+// 35. normalizeConfig_updateNodeMismatch형식위반_제거  (실패 입력: 대시보드가 그대로 출력한다)
 
 const TODAY = '2026-07-10';
 const VALID_JWT = 'eyJhbGciOiJIUzUxMiJ9.eyJzdWIiOiIxIn0.abc-DEF_123';
@@ -250,6 +254,43 @@ test('normalizeConfig_lastSyncVersion빈값비문자열_제거', () => {
     const out = normalizeConfig({ token: VALID_JWT, lastSyncVersion: bad }, TODAY);
     // Then: 없는 것으로 보고 제거하고 token은 보존
     assert.equal('lastSyncVersion' in out, false, `${JSON.stringify(bad)}는 제거되어야 함`);
+    assert.equal(out.token, VALID_JWT);
+  }
+});
+
+test('normalizeConfig_autoUpdate허용값_보존', () => {
+  for (const value of ['on', 'off']) {
+    // Given / When: 사용자의 config.json에 저장된 값
+    const out = normalizeConfig({ token: VALID_JWT, autoUpdate: value }, TODAY);
+    // Then
+    assert.equal(out.autoUpdate, value);
+  }
+});
+
+test('normalizeConfig_autoUpdate허용외값_제거', () => {
+  // Given: 손으로 적기 쉬운 틀린 값들
+  for (const bad of [true, false, 'ON', 1, '']) {
+    // When
+    const out = normalizeConfig({ token: VALID_JWT, autoUpdate: bad }, TODAY);
+    // Then: 키를 제거해 기본값(켜짐)으로 돌리고 token은 보존
+    assert.equal('autoUpdate' in out, false, `${JSON.stringify(bad)}는 제거되어야 함`);
+    assert.equal(out.token, VALID_JWT);
+  }
+});
+
+test('normalizeConfig_updateNodeMismatch문자열셋_보존', () => {
+  // Given / When / Then
+  const value = { version: '2026.12.5', required: '>=24', actual: 'v22.17.1' };
+  assert.deepEqual(normalizeConfig({ updateNodeMismatch: value }, TODAY).updateNodeMismatch, value);
+});
+
+test('normalizeConfig_updateNodeMismatch형식위반_제거', () => {
+  // Given
+  for (const bad of [null, 'v22', [], { version: '2026.12.5' }, { version: '2026.12.5', required: 24, actual: 'v22.17.1' }]) {
+    // When
+    const out = normalizeConfig({ token: VALID_JWT, updateNodeMismatch: bad }, TODAY);
+    // Then
+    assert.equal('updateNodeMismatch' in out, false, `${JSON.stringify(bad)}는 제거되어야 함`);
     assert.equal(out.token, VALID_JWT);
   }
 });

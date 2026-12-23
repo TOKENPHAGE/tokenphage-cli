@@ -6,7 +6,7 @@
  */
 import { Command } from 'commander';
 import { parseLogs } from './parser.js';
-import { loadConfig, loadToken, saveToken, getOrCreateDeviceId, gistLogin, setHookInstalled, clearSyncState } from './auth.js';
+import { loadConfig, loadToken, saveToken, getOrCreateDeviceId, gistLogin, setHookInstalled, clearSyncState, setAutoUpdate } from './auth.js';
 import { resetData } from './sync.js';
 import { runSyncFlow } from './sync-flow.js';
 import { installHook, uninstallHook } from './scheduler.js';
@@ -17,6 +17,8 @@ import { claudeDirCandidates } from './parser.js';
 import { checkClaudeRetention, applyRetentionSetting, DEFAULT_CLEANUP_DAYS } from './lib/retention.js';
 import { checkLatestVersion, getUpdateInfo } from './lib/update-check.js';
 import { runUpdate } from './lib/updater.js';
+import { withRunLock } from './lib/run-lock.js';
+import { reconcileUpdateSchedule, runAutoUpdate } from './auto-update.js';
 import { confirm } from '@inquirer/prompts';
 import chalk from 'chalk';
 import { createRequire } from 'node:module';
@@ -126,21 +128,40 @@ async function promptRetentionSetup() {
   }
 }
 
-/** sync 명령 본체: 인증·기기 ID를 확인하고 sync 흐름(sync-flow.js)을 실행한다. */
-async function runSync() {
-  const token = requireToken();
-  const deviceId = getOrCreateDeviceId();
-  await runSyncFlow({ apiBase: API_BASE, token, deviceId, parseLogs });
+/** 다른 sync·업데이트와 겹치지 않게 실행한다. */
+function runExclusive(fn) {
+  return withRunLock(fn, { onWait: () => console.log('Waiting for another tokenphage sync or update to finish...') });
 }
 
 /**
- * 고급 메뉴 본체: 현재는 'reset'(전체 초기화)만 처리한다.
- * 확인 → 서버 데이터 삭제 → 로컬 워터마크 제거 → 전체 재-sync 순으로 진행하며, 각 단계 실패를 명확히 안내한다.
+ * sync 명령 본체: 인증·기기 ID를 확인하고 sync 흐름(sync-flow.js)을 실행한다.
+ * @param {Function} [exclusive] 겹치지 않게 실행하는 함수. 이미 잠금 안이면 그대로 실행하는 함수를 넘긴다
+ */
+async function runSync(exclusive = runExclusive) {
+  const token = requireToken();
+  const deviceId = getOrCreateDeviceId();
+  await exclusive(() => runSyncFlow({ apiBase: API_BASE, token, deviceId, parseLogs }));
+}
+
+/**
+ * 고급 메뉴 본체: 자동 업데이트 켜기/끄기와 'reset'(전체 초기화)을 처리한다.
+ * 켜기/끄기는 저장하고 00:00 예약에 반영한 뒤 바뀐 상태로 메뉴를 다시 보여준다.
+ * reset은 확인 → 서버 데이터 삭제 → 로컬 워터마크 제거 → 전체 재-sync 순으로 진행하며, 각 단계 실패를 명확히 안내한다.
  * @param {string} apiBase API 서버 base URL
  * @param {object} cfg 현재 설정(JWT 포함)
  */
 async function runAdvanced(apiBase, cfg) {
-  const sub = await promptAdvanced();
+  let sub = await promptAdvanced(cfg);
+  while (sub === 'auto-update-on' || sub === 'auto-update-off') {
+    if (!setAutoUpdate(sub === 'auto-update-on' ? 'on' : 'off')) {
+      showError('Setting not saved', 'Could not read ~/.tokenphage/config.json.',
+        'Check that the file exists and is readable, then try again.');
+      await pauseForEnter();
+      return;
+    }
+    await reconcileUpdateSchedule();
+    sub = await promptAdvanced(loadConfig());
+  }
   if (sub !== 'reset') return; // 'back' → 메시지 없이 즉시 대시보드 복귀
   const confirmed = await confirmReset(cfg); // Ctrl+C는 ExitPromptError로 바깥 핸들러가 종료 처리
   if (!confirmed) {
@@ -155,26 +176,31 @@ async function runAdvanced(apiBase, cfg) {
     await pauseForEnter();
     return;
   }
+  // 삭제부터 재-sync까지 한 잠금으로 묶는다. 이미 돌던 sync가 삭제 뒤에 오늘 기록만 올리면 재-sync도 오늘만 보내 과거 기록이 사라진다.
+  await runExclusive(() => resetAndResync(apiBase, token));
+  await pauseForEnter();
+}
+
+/** 서버 데이터를 지우고 처음부터 다시 sync한다. runExclusive 안에서 부른다. */
+async function resetAndResync(apiBase, token) {
   // 1단계: 서버 데이터 삭제. 실패(쿨다운 429 등) 시 삭제된 데이터가 없으므로 그대로 종료.
   try {
     console.log('  Resetting server data...');
     await resetData(apiBase, token);
   } catch (err) {
     showError('Reset failed', err.message, 'No data was deleted. Please try again later.');
-    await pauseForEnter();
     return;
   }
   // 2단계: 로컬 lastSyncDate(표시용)·lastSyncVersion 제거 후 재-sync. 서버 reset이 도구별 원장도 지워 전체 기간을 다시 보낸다. 재-sync가 실패해도 서버 삭제는 이미 완료됐음을 명확히 안내.
   clearSyncState();
   console.log(accent('  [OK] Server data reset.') + ' Re-syncing from scratch...');
   try {
-    await runSync();
+    await runSync((fn) => fn());
     console.log(accent('  [OK] Reset complete — your data was rebuilt from scratch.'));
   } catch (err) {
     showError('Re-sync failed', err.message,
       'Your server data was reset. Run `tokenphage sync` to rebuild your badge.');
   }
-  await pauseForEnter();
 }
 
 // ========================================== START - CLI =========================================
@@ -225,20 +251,25 @@ program.action(async () => {
     const latest = await checkLatestVersion();
     // 대시보드 진입 전 1회: 설정만 켜져 있고 OS 스케줄러에서 사라졌으면 여기서 되살린다.
     const hookUnverified = await reconcileHookRegistration();
+    let updateSchedule = await reconcileUpdateSchedule();
     // 대시보드 루프: 액션 수행 후 메인으로 복귀, Exit/Esc 에서만 종료
     while (true) {
       const cfg = loadConfig();
-      const action = await promptDashboard(cfg, latest, hookUnverified);
+      const action = await promptDashboard(cfg, latest, hookUnverified, updateSchedule);
       if (action === 'exit') break;
       if (action === 'sync') await runSync();
       else if (action === 'install-hook') await runInstallHook();
       else if (action === 'uninstall-hook') await runUninstallHook();
-      else if (action === 'advanced') await runAdvanced(API_BASE, cfg);
+      else if (action === 'advanced') {
+        await runAdvanced(API_BASE, cfg);
+        updateSchedule = await reconcileUpdateSchedule(); // 켜기/끄기 결과를 상태 줄에 반영한다
+      }
       else if (action === 'update') {
         // 업데이트 성공 시 현재 프로세스는 여전히 구버전 코드 → 재실행 안내 후 종료.
         const { hasUpdate } = getUpdateInfo(version, latest);
         if (hasUpdate) {
-          const result = await runUpdate(latest);
+          const result = await runExclusive(() => runUpdate(latest));
+          if (result.updated) console.log(accent('  Restart tokenphage to use the new version.'));
           await pauseForEnter();
           if (result.updated) process.exit(0);
         }
@@ -281,6 +312,16 @@ program.command('sync')
   .action(async () => {
     try { await runSync(); }
     catch (err) { showError('Sync failed', err.message); process.exitCode = 1; }
+  });
+
+// auto-update: 매일 00:00 예약이 부르는 명령. 이름은 이미 등록된 예약에 적혀 있어 바꾸면 자동 업데이트가 멈춘다.
+program.command('auto-update', { hidden: true })
+  .description('Install the latest version if auto-update is on (run by the daily 00:00 schedule)')
+  .action(async () => {
+    try {
+      console.log(`[${new Date().toLocaleString('sv')}] auto-update`);
+      await runAutoUpdate({ exclusive: runExclusive });
+    } catch (err) { showError('Auto-update failed', err.message); process.exitCode = 1; }
   });
 
 // install-hook: 매일 04:00 자동 sync 스케줄을 OS별(macOS launchd / Windows Task Scheduler)로 등록한다.
