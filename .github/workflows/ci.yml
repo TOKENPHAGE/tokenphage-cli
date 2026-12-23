@@ -43,6 +43,11 @@ jobs:
           npm i -g "./$TARBALL"
           tokenphage --version
 
+      # 위에서 설치한 전역 설치본을 쓰고, 끝나면 npm 최신 버전으로 바뀌어 있다. 이 뒤에 설치본을 쓰는 단계를 두지 않는다.
+      - name: 예약 등록·실행 확인
+        run: node test/schedule-smoke.mjs   # 자동 sync와 자동 업데이트를 OS 스케줄러로 한 번씩 실행
+        timeout-minutes: 12
+
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
