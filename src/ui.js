@@ -273,6 +273,30 @@ export async function pauseForEnter() {
 }
 
 /**
+ * ms 동안 키 입력을 막고 기다린다. Ctrl+C를 누르면 종료한다.
+ * @param {number} ms 기다릴 시간(밀리초)
+ * @param {object} [deps] 테스트 주입용 대역
+ * @param {object} [deps.stdin] 키 입력을 읽는 스트림
+ * @param {Function} [deps.interrupt] Ctrl+C를 받았을 때 실행하는 함수
+ * @returns {Promise<void>}
+ */
+export async function waitIgnoringKeys(ms, { stdin = process.stdin, interrupt = () => process.kill(process.pid, 'SIGINT') } = {}) {
+  const discard = (chunk) => {
+    if (!chunk.includes('\x03')) return;
+    stdin.setRawMode(false); // 중단 전 터미널 복구
+    interrupt();
+  };
+  // 누른 키가 화면과 메뉴에 나타나지 않게 차단
+  stdin.setRawMode(true);
+  stdin.on('data', discard);
+  stdin.resume(); // 메뉴가 멈춘 stdin 재개
+  await new Promise((resolve) => setTimeout(resolve, ms));
+  stdin.off('data', discard);
+  stdin.pause();
+  stdin.setRawMode(false);
+}
+
+/**
  * 눈에 띄는 에러 배너를 좌측 빨강 바(blockquote) 스타일로 출력한다.
  * 상태색(빨강)으로 강조하고 제목·사유·다음 행동 힌트를 구조화해 보여준다.
  * 하이라이팅 규칙상 강조는 민트지만, 에러는 의미색(빨강)을 쓴다.
