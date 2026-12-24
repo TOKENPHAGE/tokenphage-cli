@@ -8,7 +8,7 @@ import { Command } from 'commander';
 import { parseLogs } from './parser.js';
 import { loadConfig, loadToken, saveToken, getOrCreateDeviceId, gistLogin, setHookInstalled, clearSyncState, setAutoUpdate } from './auth.js';
 import { resetData } from './sync.js';
-import { runSyncFlow } from './sync-flow.js';
+import { runSyncFlow, runDashboardSync } from './sync-flow.js';
 import { installHook, uninstallHook } from './scheduler.js';
 import { reconcileHookRegistration } from './hook-reconcile.js';
 import { promptFirstRun, promptDashboard, promptAdvanced, confirmReset, pauseForEnter, showError } from './ui.js';
@@ -136,11 +136,12 @@ function runExclusive(fn) {
 /**
  * sync 명령 본체: 인증·기기 ID를 확인하고 sync 흐름(sync-flow.js)을 실행한다.
  * @param {Function} [exclusive] 겹치지 않게 실행하는 함수. 이미 잠금 안이면 그대로 실행하는 함수를 넘긴다
+ * @returns {Promise<object|null>} runSyncFlow의 결과
  */
 async function runSync(exclusive = runExclusive) {
   const token = requireToken();
   const deviceId = getOrCreateDeviceId();
-  await exclusive(() => runSyncFlow({ apiBase: API_BASE, token, deviceId, parseLogs }));
+  return exclusive(() => runSyncFlow({ apiBase: API_BASE, token, deviceId, parseLogs }));
 }
 
 /**
@@ -257,7 +258,7 @@ program.action(async () => {
       const cfg = loadConfig();
       const action = await promptDashboard(cfg, latest, hookUnverified, updateSchedule);
       if (action === 'exit') break;
-      if (action === 'sync') await runSync();
+      if (action === 'sync') await runDashboardSync(runSync);
       else if (action === 'install-hook') await runInstallHook();
       else if (action === 'uninstall-hook') await runUninstallHook();
       else if (action === 'advanced') {

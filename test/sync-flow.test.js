@@ -4,8 +4,9 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { stripVTControlCharacters } from 'node:util';
 import chalk from 'chalk';
-import { runSyncFlow } from '../src/sync-flow.js';
+import { runSyncFlow, runDashboardSync } from '../src/sync-flow.js';
 import { waitIgnoringKeys } from '../src/ui.js';
 import { normalizeConfig } from '../src/lib/config-schema.js';
 import { entriesInRange } from '../src/lib/token-range.js';
@@ -54,7 +55,14 @@ import { aggregateRecords } from '../src/parser.js';
 //  28. 단계표시_조회·파싱·전송을각단계로_보낼것없으면전송건너뜀_실패해도end      (성공·엣지·실패)
 //  29. 파일수메모_파일있는도구만_천단위쉼표_없으면안내                          (성공·엣지)
 //  [11. 대시보드 sync 완료 화면]
+//  30. 완료화면_업로드성공_완료문구를5초보여주고메뉴로복귀                 (성공)
+//  31. 완료화면_업로드실패_실패이유를5초보여주고메뉴로복귀                 (실패: 500·네트워크 오류)
+//  32. 완료화면_일부만업로드_경고를5초보여주고메뉴로복귀                   (실패)
+//  33. 완료화면_보낼기록없음_바로메뉴로복귀                                (엣지)
+//  34. 완료화면_서버가일부기록거부_저장개수와거부개수표시                   (엣지)
+//  35. 완료화면_일부도구로그읽기실패_완료문구만표시                         (엣지)
 //  36. 키입력방지_5초동안Enter·Esc·CtrlD무시_CtrlC는종료                    (성공·경계)
+//  37. 완료화면_대시보드의SyncNow에서만표시                                (회귀)
 
 const API_BASE = 'https://api.example.test';
 const TOKEN = 'jwt-abc';
@@ -693,6 +701,139 @@ test('파일수메모_파일있는도구만_천단위쉼표_없으면안내', as
 
 // ─── 11. 대시보드 sync 완료 화면 ────────────────────────────────────────────
 
+/** 색 코드와 들여쓰기를 뺀 출력 줄. 빈 줄은 버린다. */
+const plain = (line = '') => stripVTControlCharacters(String(line)).split('\n').map((l) => l.trim()).filter(Boolean);
+
+/**
+ * 대시보드에서 Sync now를 고른 것처럼 실행한다.
+ * @param {object} [deps] sync에 넣을 가짜 로그와 가짜 서버
+ * @param {Function} [wait] 5초 대기를 대신하는 함수. 기본은 바로 끝남
+ * @returns {{events: string[], results: Array, done: Promise}}
+ *   events는 화면 출력과 5초 대기를 일어난 순서로 담고, results는 sync가 돌려준 값을 담는다
+ */
+function dashboard(deps = {}, wait = async () => {}) {
+  const events = [];
+  const results = [];
+  const flow = async () => {
+    const result = await runSyncFlow({
+      apiBase: API_BASE,
+      token: TOKEN,
+      deviceId: DEVICE_ID,
+      parseLogs: fakeParser(),
+      ...memoryConfig({}),
+      fetchImpl: fakeServer(),
+      version: VERSION,
+      today: TODAY,
+      log: () => {},
+      interactive: false,
+      ...deps,
+    });
+    results.push(result);
+    return result;
+  };
+  const done = runDashboardSync(flow, {
+    log: (line) => events.push(...plain(line)),
+    wait: (ms) => { events.push(`wait(${ms})`); return wait(ms); },
+  });
+  return { events, results, done };
+}
+
+test('완료화면_업로드성공_완료문구를5초보여주고메뉴로복귀', async () => {
+  // Given: 테스트가 직접 끝내는 5초 대기
+  let release;
+  let waiting;
+  const called = new Promise((resolve) => { waiting = resolve; });
+  const held = new Promise((resolve) => { release = resolve; });
+  let returned = false;
+
+  // When
+  const run = dashboard({}, () => { waiting(); return held; });
+  const done = run.done.then(() => { returned = true; });
+  await Promise.race([called, done]); // 대기 미호출 시 멈춤 방지
+  await new Promise(setImmediate);
+
+  // Then: 문구 출력 뒤 대기, 대기 종료 뒤 반환
+  assert.deepEqual(run.events, ['Upload complete', 'wait(5000)']);
+  assert.deepEqual(run.results, [{ accepted: 1, rejected: 0 }]);
+  assert.equal(returned, false);
+
+  release();
+  await done;
+  assert.deepEqual(run.events, ['Upload complete', 'wait(5000)']);
+});
+
+test('완료화면_업로드실패_실패이유를5초보여주고메뉴로복귀', async (t) => {
+  const cases = [
+    { failure: { status: 500 }, reason: 'Server temporarily unavailable. Your existing badge data is safe.' },
+    { failure: new TypeError('fetch failed'), reason: 'fetch failed' },
+  ];
+  for (const { failure, reason } of cases) {
+    // Given: 첫 전송 실패
+    const shown = t.mock.method(console, 'log', () => {});
+
+    // When
+    const run = dashboard({ fetchImpl: fakeServer({ posts: [failure] }) });
+    await run.done.finally(() => shown.mock.restore());
+
+    // Then
+    const lines = shown.mock.calls.flatMap((call) => plain(call.arguments[0]));
+    assert.deepEqual(lines, ['┃ ✖  Upload failed', '┃', `┃ ${reason}`]);
+    assert.deepEqual(run.events, ['wait(5000)'], reason);
+  }
+});
+
+test('완료화면_일부만업로드_경고를5초보여주고메뉴로복귀', async () => {
+  const cases = [
+    { label: '후속 묶음 실패', deps: { parseLogs: fakeParser({ runtimes: runtimesOf(10_001) }), fetchImpl: fakeServer({ posts: [RESULT_OK, { status: 500 }] }) } },
+    { label: '실행시간 결과 없는 2xx', deps: { fetchImpl: fakeServer({ posts: [{ status: 200 }] }) } },
+  ];
+  for (const { label, deps } of cases) {
+    // Given / When
+    const run = dashboard(deps);
+    await run.done;
+
+    // Then
+    assert.deepEqual(run.results, [{ incomplete: true }], label);
+    assert.deepEqual(run.events, ['wait(5000)'], label);
+  }
+});
+
+test('완료화면_보낼기록없음_바로메뉴로복귀', async () => {
+  // Given / When
+  const run = dashboard({ parseLogs: fakeParser({ records: [], runtimes: [] }) });
+  await run.done;
+
+  // Then
+  assert.deepEqual(run.results, [null]);
+  assert.deepEqual(run.events, []);
+});
+
+test('완료화면_서버가일부기록거부_저장개수와거부개수표시', async () => {
+  // Given: 실행시간 10개 중 1개 거부
+  const rejected = dashboard({
+    parseLogs: fakeParser({ runtimes: runtimesOf(10) }),
+    fetchImpl: fakeServer({ posts: [{ status: 200, body: JSON.stringify({ runtimes: { accepted: 9, rejected: 1 } }) }] }),
+  });
+
+  // When
+  await rejected.done;
+
+  // Then
+  assert.deepEqual(rejected.events, ['Upload complete', 'Agent Runtime Records: 9 accepted, 1 rejected', 'wait(5000)']);
+  assert.deepEqual(rejected.results, [{ accepted: 9, rejected: 1 }]);
+});
+
+test('완료화면_일부도구로그읽기실패_완료문구만표시', async () => {
+  // Given: 도구 1개 읽기 실패, 나머지 전부 업로드
+  const unread = dashboard({ parseLogs: fakeParser({ allSourcesRead: false, failedSources: ['opencode'] }) });
+
+  // When
+  await unread.done;
+
+  // Then
+  assert.deepEqual(unread.events, ['Upload complete', 'wait(5000)']);
+});
+
 /**
  * 메뉴를 고른 직후와 같은 상태의 가짜 키보드 입력을 만든다.
  * @returns {{stdin: PassThrough, rawCalls: boolean[], menuListener: Function}}
@@ -737,4 +878,20 @@ test('키입력방지_5초동안Enter·Esc·CtrlD무시_CtrlC는종료', async (
     await new Promise(setImmediate);
     assert.deepEqual(leaked, [], label);
   }
+});
+
+test('완료화면_대시보드의SyncNow에서만표시', () => {
+  // Given: index.js 소스 코드
+  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  const runSyncBody = src.slice(src.indexOf('async function runSync('), src.indexOf('async function runAdvanced('));
+
+  // When
+  const wired = src.split('\n').filter((line) => line.includes('runDashboardSync(runSync)'));
+
+  // Then
+  assert.match(runSyncBody, /return exclusive\(/);
+  assert.match(src, /import \{[^}]*\brunDashboardSync\b[^}]*\} from '\.\/sync-flow\.js'/);
+  assert.equal(wired.length, 1);
+  assert.match(wired[0], /action === 'sync'/);
+  assert.doesNotMatch(src, /Upload complete|Agent Runtime Records/);
 });
