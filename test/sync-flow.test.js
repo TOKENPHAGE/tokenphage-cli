@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import chalk from 'chalk';
 import { runSyncFlow } from '../src/sync-flow.js';
+import { waitIgnoringKeys } from '../src/ui.js';
 import { normalizeConfig } from '../src/lib/config-schema.js';
 import { entriesInRange } from '../src/lib/token-range.js';
 import { aggregateRecords } from '../src/parser.js';
@@ -51,6 +53,8 @@ import { aggregateRecords } from '../src/parser.js';
 //  [10. 단계 표시]
 //  28. 단계표시_조회·파싱·전송을각단계로_보낼것없으면전송건너뜀_실패해도end      (성공·엣지·실패)
 //  29. 파일수메모_파일있는도구만_천단위쉼표_없으면안내                          (성공·엣지)
+//  [11. 대시보드 sync 완료 화면]
+//  36. 키입력방지_5초동안Enter·Esc·CtrlD무시_CtrlC는종료                    (성공·경계)
 
 const API_BASE = 'https://api.example.test';
 const TOKEN = 'jwt-abc';
@@ -684,5 +688,53 @@ test('파일수메모_파일있는도구만_천단위쉼표_없으면안내', as
 
     // Then: 파싱 단계 줄 끝에 붙일 메모
     assert.deepEqual(events.filter((e) => e.startsWith('note')), [`note Parsing local logs (~ ${TODAY}): ${expected}`], JSON.stringify(counts));
+  }
+});
+
+// ─── 11. 대시보드 sync 완료 화면 ────────────────────────────────────────────
+
+/**
+ * 메뉴를 고른 직후와 같은 상태의 가짜 키보드 입력을 만든다.
+ * @returns {{stdin: PassThrough, rawCalls: boolean[], menuListener: Function}}
+ */
+function closedMenuStdin() {
+  const stdin = new PassThrough();
+  const rawCalls = [];
+  Object.assign(stdin, { isTTY: true, setRawMode: (on) => { rawCalls.push(on); return stdin; } });
+  const menuListener = () => {};
+  stdin.on('data', menuListener);
+  stdin.pause();
+  return { stdin, rawCalls, menuListener };
+}
+
+test('키입력방지_5초동안Enter·Esc·CtrlD무시_CtrlC는종료', async () => {
+  const cases = [
+    { label: 'Enter·Esc·Ctrl+D', chunks: ['\r', '\x1b', '\x04'], interrupts: 0 },
+    { label: 'Ctrl+C', chunks: ['\x03'], interrupts: 1 },
+    { label: 'Enter와 붙어 온 Ctrl+C', chunks: ['\r\x03'], interrupts: 1 },
+  ];
+  for (const { label, chunks, interrupts } of cases) {
+    // Given
+    const { stdin, rawCalls, menuListener } = closedMenuStdin();
+    const rawAtInterrupt = [];
+
+    // When: 대기 중에 키 입력
+    const done = waitIgnoringKeys(20, { stdin, interrupt: () => rawAtInterrupt.push(rawCalls.at(-1)) });
+    for (const chunk of chunks) stdin.write(Buffer.from(chunk));
+    await done;
+
+    // Then: 터미널 상태 원상 복구
+    assert.deepEqual(rawAtInterrupt, Array(interrupts).fill(false), label);
+    assert.equal(rawCalls[0], true, label);
+    assert.equal(rawCalls.at(-1), false, label);
+    assert.deepEqual(stdin.listeners('data'), [menuListener], label);
+    assert.equal(stdin.isPaused(), true, label);
+
+    // 메뉴로 넘어간 키 없음
+    const leaked = [];
+    stdin.on('data', (chunk) => leaked.push(String(chunk)));
+    stdin.resume();
+    await new Promise(setImmediate);
+    assert.deepEqual(leaked, [], label);
   }
 });
