@@ -208,7 +208,7 @@ export async function gistLogin(apiBase, username) {
   // 4) 서버에 검증 요청 — Gist 내용이 챌린지와 일치하면 JWT를 발급받는다.
   const verifyRes = await postJson(`${apiBase}/auth/verify`, { username, gistId });
   if (!verifyRes.ok) {
-    const err = verifyRes.body?.error ?? 'unknown';
+    const err = verifyRes.body?.message || verifyRes.body?.error || 'unknown';
     throw new Error(`Verification failed (${verifyRes.status}): ${err}`);
   }
   const { token, githubId, username: confirmedUsername } = verifyRes.body ?? {};
